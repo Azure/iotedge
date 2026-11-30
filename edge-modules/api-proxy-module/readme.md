@@ -46,6 +46,8 @@ The *configuration path* is displayed *in blue* below. It is possible to customi
 
 3. Tag the image as desired and push it to the container registry used for your IoT Edge deployment.
 
+For [CVE-2026-123007](https://www.cve.org/CVERecord?id=CVE-2026-123007), amd64 builds require Alpine 3.22's nginx package revision `1.28.3-r8` or later, which includes the backported fix. The ARM images use a Debian-based nginx `1.30.8` base image containing the upstream fix.
+
 ## Configure
 
 The configuration of the proxy embedded in the module defines which proxy rules are applied, which defines how data is routed. The configuration of the module image also needs to map the configuration of the proxy. For instance the module image should have the same listening port open as defined in the proxy.

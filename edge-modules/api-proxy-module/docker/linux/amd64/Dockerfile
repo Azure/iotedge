@@ -18,7 +18,7 @@ COPY ./docker/linux/amd64/api-proxy-module .
 COPY ./docker/linux/amd64/templates .
 
 RUN	apk update && \
-    apk add --no-cache nginx && \
+    apk add --no-cache 'nginx>=1.28.3-r8' && \
 	mkdir -p /run/nginx
 RUN setcap 'cap_net_bind_service=+ep' /usr/sbin/nginx
 
