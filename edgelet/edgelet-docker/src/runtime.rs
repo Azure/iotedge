@@ -1522,6 +1522,19 @@ mod tests {
     }
 
     #[test]
+    fn filter_privileged_properties_preserves_none_network_mode() {
+        for key in ["NetworkMode", "networkmode", "NETWORKMODE"] {
+            let mut create_options: ContainerCreateBody =
+                serde_json::from_value(serde_json::json!({"HostConfig": {(key): "none"}})).unwrap();
+
+            filter_privileged_properties(false, &[], &[], "module1", &mut create_options);
+
+            let actual = serde_json::to_value(&create_options).unwrap();
+            assert_eq!(actual["HostConfig"][key], "none", "key: {key}");
+        }
+    }
+
+    #[test]
     fn filter_privileged_properties_uses_normalized_component_prefixes() {
         let mut create_options = ContainerCreateBody {
             host_config: Some(HostConfig {
