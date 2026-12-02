@@ -1086,7 +1086,15 @@ fn filter_privileged_properties(
         return;
     };
 
-    if remove_case_insensitive_keys(&mut host_config.other_properties, &DISALLOWED_PROPERTIES) {
+    let original_len = host_config.other_properties.len();
+    host_config.other_properties.retain(|property, value| {
+        property.is_ascii()
+            && ((property.eq_ignore_ascii_case("NetworkMode") && value.as_str() == Some("none"))
+                || !DISALLOWED_PROPERTIES
+                    .iter()
+                    .any(|key| property.eq_ignore_ascii_case(key)))
+    });
+    if host_config.other_properties.len() != original_len {
         log::warn!(
             "Removing disallowed Docker HostConfig properties from module '{module_name}'. Set `allow_elevated_docker_permissions = true` in config.toml to allow usage of these properties."
         );
