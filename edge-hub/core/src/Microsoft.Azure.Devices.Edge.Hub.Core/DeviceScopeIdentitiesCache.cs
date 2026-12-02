@@ -323,6 +323,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         if (!await this.serviceIdentityHierarchy.Contains(p.Id))
                         {
                             await this.HandleNewServiceIdentity(p);
+                            Events.ParentIdentityRestored(p.Id, targetId);
                         }
                     });
                 return identity;
@@ -700,6 +701,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 GettingServiceIdentity,
                 VerifyServiceIdentity,
                 RetryCycle,
+                ParentIdentityRestored,
             }
 
             public static void Created() =>
@@ -752,6 +754,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             public static void AddInScope(string id) =>
                 Log.LogDebug((int)EventIds.AddInScope, $"{id} is in device scope, adding to cache.");
+
+            public static void ParentIdentityRestored(string parentId, string moduleId) =>
+                Log.LogInformation((int)EventIds.ParentIdentityRestored, $"Restored missing parent identity '{parentId}' during module identity lookup for '{moduleId}'.");
 
             public static void GettingServiceIdentity(string id) =>
                 Log.LogDebug((int)EventIds.GettingServiceIdentity, $"Getting service identity for {id}");
