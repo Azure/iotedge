@@ -319,6 +319,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                 else
                 {
                     Events.NullResult();
+                    throw new InvalidOperationException("Received null device scope result.");
                 }
 
                 // Enqueue a new item for every child Edge in this batch.
@@ -364,6 +365,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                 if (scopeResult == null)
                 {
                     Events.NullResult();
+                    throw new InvalidOperationException("Received null device scope result.");
                 }
                 else
                 {

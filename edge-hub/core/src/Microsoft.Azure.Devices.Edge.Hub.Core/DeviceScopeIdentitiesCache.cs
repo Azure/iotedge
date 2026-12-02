@@ -389,6 +389,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 Events.StartingRefreshCycle();
                 var currentCacheIds = new List<string>();
+                bool processingFailed = false;
                 IServiceIdentitiesIterator iterator = this.serviceProxy.GetServiceIdentitiesIterator();
                 while (iterator.HasNext)
                 {
@@ -403,8 +404,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         catch (Exception e)
                         {
                             Events.ErrorProcessing(serviceIdentity, e);
+                            processingFailed = true;
                         }
                     }
+                }
+
+                bool hasLocalIdentity = currentCacheIds.Contains(this.edgeDeviceId);
+                if (processingFailed || !hasLocalIdentity)
+                {
+                    Events.IncompleteRefresh(this.edgeDeviceId, hasLocalIdentity, processingFailed);
+                    return false;
                 }
 
                 // Diff and update
@@ -604,6 +613,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 GettingServiceIdentity,
                 VerifyServiceIdentity,
                 RetryCycle,
+                IncompleteRefresh,
             }
 
             public static void Created() =>
@@ -617,6 +627,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             public static void StartingRefreshCycle() =>
                 Log.LogInformation((int)EventIds.StartingCycle, "Starting refresh of device scope identities cache");
+
+            public static void IncompleteRefresh(string edgeDeviceId, bool hasLocalIdentity, bool processingFailed) =>
+                Log.LogWarning((int)EventIds.IncompleteRefresh, $"Skipping cache removals after incomplete device scope refresh. Local Edge device '{edgeDeviceId}' present: {hasLocalIdentity}; identity processing failed: {processingFailed}.");
 
             public static void RetryRefreshCycle(TimeSpan refreshRate) =>
                Log.LogInformation((int)EventIds.RetryCycle, $"Retry refreshing device scope identities cache. Waiting for {refreshRate.TotalSeconds} seconds.");

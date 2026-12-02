@@ -98,7 +98,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromMinutes(60), TimeSpan.FromSeconds(3));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromMinutes(60), TimeSpan.FromSeconds(3));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -216,7 +216,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -328,7 +328,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -396,7 +396,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -439,6 +439,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var serviceAuthenticationNone = new ServiceAuthentication(ServiceAuthenticationType.None);
             var serviceAuthenticationSas = new ServiceAuthentication(new SymmetricKeyAuthentication(GetKey(), GetKey()));
 
+            var device = new ServiceIdentity("d1", "1234", new[] { Constants.IotEdgeIdentityCapability }, serviceAuthenticationNone, ServiceIdentityStatus.Enabled);
             var si1_initial = new ServiceIdentity("d1", "m1", "e1", Enumerable.Empty<string>(), "1234", Enumerable.Empty<string>(), serviceAuthenticationNone, ServiceIdentityStatus.Enabled);
             var si1_updated = new ServiceIdentity("d1", "m1", "e1", Enumerable.Empty<string>(), "1234", Enumerable.Empty<string>(), serviceAuthenticationSas, ServiceIdentityStatus.Enabled);
             var si2 = new ServiceIdentity("d2", "m2", "e1", Enumerable.Empty<string>(), "5678", Enumerable.Empty<string>(), serviceAuthenticationSas, ServiceIdentityStatus.Enabled);
@@ -451,6 +452,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
                 .ReturnsAsync(
                     new List<ServiceIdentity>
                     {
+                        device,
                         si1_initial,
                         si2
                     });
@@ -466,7 +468,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -494,7 +496,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Assert.Equal("d2/m2", removedIdentities[0]);
             Assert.Single(updatedIdentities);
             Assert.Equal("d1/m1", updatedIdentities[0].Id);
-            Assert.Equal(1, entireCache.Count);
+            Assert.Equal(2, entireCache.Count);
             Assert.Contains(si1_updated.Id, entireCache);
         }
 
@@ -534,7 +536,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var removedIdentities = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
 
@@ -559,6 +561,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var serviceAuthenticationNone = new ServiceAuthentication(ServiceAuthenticationType.None);
             var serviceAuthenticationSas = new ServiceAuthentication(new SymmetricKeyAuthentication(GetKey(), GetKey()));
 
+            var device = new ServiceIdentity("d1", "1234", new[] { Constants.IotEdgeIdentityCapability }, serviceAuthenticationNone, ServiceIdentityStatus.Enabled);
             var si1_initial = new ServiceIdentity("d1", "m1", "e1", Enumerable.Empty<string>(), "1234", Enumerable.Empty<string>(), serviceAuthenticationNone, ServiceIdentityStatus.Enabled);
             var si1_updated = new ServiceIdentity("d1", "m1", "e1", Enumerable.Empty<string>(), "1234", Enumerable.Empty<string>(), serviceAuthenticationSas, ServiceIdentityStatus.Disabled);
             var si2 = new ServiceIdentity("d2", "m2", "e1", Enumerable.Empty<string>(), "5678", Enumerable.Empty<string>(), serviceAuthenticationSas, ServiceIdentityStatus.Enabled);
@@ -572,6 +575,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
                 .ReturnsAsync(
                     new List<ServiceIdentity>
                     {
+                        device,
                         si1_initial,
                         si2
                     });
@@ -587,7 +591,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var removedIdentities = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
 
@@ -706,7 +710,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             IList<string> entireCache = new List<string>();
 
             // Act
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(0));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             deviceScopeIdentitiesCache.ServiceIdentityRemoved += (sender, s) => removedIdentities.Add(s);
             deviceScopeIdentitiesCache.ServiceIdentitiesUpdated += (sender, serviceIdentities) => entireCache = serviceIdentities;
@@ -771,7 +775,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
 
             // Act
             var updatedIdentities = new List<ServiceIdentity>();
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(refreshDelaySec));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(refreshDelaySec));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
             // Wait for initial refresh to complete
             await deviceScopeIdentitiesCache.WaitForCacheRefresh(TimeSpan.FromSeconds(refreshDelaySec - 1));
@@ -832,7 +836,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
 
             // Act
             var updatedIdentities = new List<ServiceIdentity>();
-            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("deviceId"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(refreshDelaySec));
+            IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("d1"), serviceProxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromSeconds(refreshDelaySec));
             deviceScopeIdentitiesCache.ServiceIdentityUpdated += (sender, identity) => updatedIdentities.Add(identity);
 
             await deviceScopeIdentitiesCache.WaitForCacheRefresh(TimeSpan.FromMinutes(1));
@@ -878,7 +882,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
                 .Returns(true)
                 .Returns(false);
             serviceIdentityIterator.Setup(s => s.GetNext())
-                .ReturnsAsync(new List<ServiceIdentity>() { leaf });
+                .ReturnsAsync(new List<ServiceIdentity>() { leaf, new ServiceIdentity("edge", "1234", edgeCapability, serviceAuth, ServiceIdentityStatus.Enabled) });
 
             var serviceProxy = new Mock<IServiceProxy>();
             serviceProxy.SetupSequence(s => s.GetServiceIdentitiesIterator())
@@ -1372,6 +1376,133 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Assert.Contains("Device is out of scope.", ex.Message);
             serviceIdentityHierarchy.VerifyAll();
             serviceProxy.VerifyAll();
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RefreshCacheMissingLocalIdentityPreservesCachedIdentitiesAsync(bool includeLeaf)
+        {
+            var edge = ServiceIdentityTreeTest.CreateServiceIdentity("edge", null, "scope", null, true);
+            var leaf = ServiceIdentityTreeTest.CreateServiceIdentity("leaf", null, null, "scope", false);
+            var store = GetEntityStore("cache");
+            await store.Put(edge.Id, new DeviceScopeIdentitiesCache.StoredServiceIdentity(edge).ToJson());
+            await store.Put(leaf.Id, new DeviceScopeIdentitiesCache.StoredServiceIdentity(leaf).ToJson());
+            var iterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            iterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            iterator.Setup(i => i.GetNext()).ReturnsAsync(includeLeaf ? new[] { leaf } : Array.Empty<ServiceIdentity>());
+            var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
+            proxy.Setup(p => p.GetServiceIdentitiesIterator()).Returns(iterator.Object);
+            var cache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree(edge.Id), proxy.Object, store, TimeSpan.FromHours(1), TimeSpan.Zero);
+            var removed = new List<string>();
+            cache.ServiceIdentityRemoved += (_, id) => removed.Add(id);
+
+            await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(edge, (await cache.GetServiceIdentity(edge.Id)).OrDefault());
+            Assert.Equal(leaf, (await cache.GetServiceIdentity(leaf.Id)).OrDefault());
+            Assert.True((await store.Get(edge.Id)).HasValue);
+            Assert.True((await store.Get(leaf.Id)).HasValue);
+            Assert.Empty(removed);
+        }
+
+        [Fact]
+        public async Task RefreshCacheRetriesIncompleteInitialScopeAsync()
+        {
+            var edge = ServiceIdentityTreeTest.CreateServiceIdentity("edge", null, "scope", null, true);
+            var leaf = ServiceIdentityTreeTest.CreateServiceIdentity("leaf", null, null, "scope", false);
+            var incompleteIterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            incompleteIterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            incompleteIterator.Setup(i => i.GetNext()).ReturnsAsync(new[] { leaf });
+            var completeIterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            completeIterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            completeIterator.Setup(i => i.GetNext()).ReturnsAsync(new[] { edge, leaf });
+            var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
+            proxy.SetupSequence(p => p.GetServiceIdentitiesIterator()).Returns(incompleteIterator.Object).Returns(completeIterator.Object);
+            var cache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree(edge.Id), proxy.Object, GetEntityStore("cache"), TimeSpan.FromHours(1), TimeSpan.Zero, TimeSpan.Zero);
+
+            await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(edge, (await cache.GetServiceIdentity(edge.Id)).OrDefault());
+            Assert.Equal("leaf;edge", (await cache.GetAuthChain(leaf.Id)).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentitiesIterator(), Times.Exactly(2));
+        }
+
+        [Fact]
+        public async Task RefreshCacheProcessingFailureSkipsRemovalsAsync()
+        {
+            var edge = ServiceIdentityTreeTest.CreateServiceIdentity("edge", null, "scope", null, true);
+            var leaf = ServiceIdentityTreeTest.CreateServiceIdentity("leaf", null, null, "scope", false);
+            var failingLeaf = ServiceIdentityTreeTest.CreateServiceIdentity("failingLeaf", null, null, "scope", false);
+            var updatedLeaf = new ServiceIdentity(failingLeaf.Id, null, null, new[] { "scope" }, "updated", Enumerable.Empty<string>(), failingLeaf.Authentication, ServiceIdentityStatus.Enabled);
+            var store = GetEntityStore("cache");
+            foreach (ServiceIdentity identity in new[] { edge, leaf, failingLeaf })
+            {
+                await store.Put(identity.Id, new DeviceScopeIdentitiesCache.StoredServiceIdentity(identity).ToJson());
+            }
+
+            var tree = new ServiceIdentityTree(edge.Id);
+            var hierarchy = new Mock<IServiceIdentityHierarchy>(MockBehavior.Strict);
+            hierarchy.Setup(h => h.GetActorDeviceId()).Returns(edge.Id);
+            hierarchy.Setup(h => h.Get(It.IsAny<string>())).Returns((string id) => tree.Get(id));
+            hierarchy.Setup(h => h.GetAllIds()).Returns(() => tree.GetAllIds());
+            hierarchy.Setup(h => h.Remove(It.IsAny<string>())).Returns((string id) => tree.Remove(id));
+            bool failProcessing = true;
+            hierarchy.Setup(h => h.AddOrUpdate(It.IsAny<ServiceIdentity>()))
+                .Returns((ServiceIdentity identity) => failProcessing && ReferenceEquals(identity, updatedLeaf)
+                    ? Task.FromException<bool>(new InvalidOperationException("Identity processing failed"))
+                    : tree.AddOrUpdate(identity));
+            var failedIterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            failedIterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            failedIterator.Setup(i => i.GetNext()).ReturnsAsync(new[] { edge, updatedLeaf });
+            var successfulIterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            successfulIterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            successfulIterator.Setup(i => i.GetNext()).ReturnsAsync(new[] { edge, updatedLeaf });
+            var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
+            proxy.SetupSequence(p => p.GetServiceIdentitiesIterator()).Returns(failedIterator.Object).Returns(successfulIterator.Object);
+            var cache = await DeviceScopeIdentitiesCache.Create(hierarchy.Object, proxy.Object, store, TimeSpan.FromHours(1), TimeSpan.Zero);
+
+            await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(leaf, (await cache.GetServiceIdentity(leaf.Id)).OrDefault());
+            Assert.Equal(failingLeaf, (await cache.GetServiceIdentity(failingLeaf.Id)).OrDefault());
+            Assert.True((await store.Get(leaf.Id)).HasValue);
+            Assert.True((await store.Get(failingLeaf.Id)).HasValue);
+            hierarchy.Verify(h => h.Remove(It.IsAny<string>()), Times.Never);
+
+            failProcessing = false;
+            cache.InitiateCacheRefresh();
+            await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+
+            Assert.False((await cache.GetServiceIdentity(leaf.Id)).HasValue);
+            Assert.False((await store.Get(leaf.Id)).HasValue);
+            Assert.Equal(updatedLeaf, (await cache.GetServiceIdentity(failingLeaf.Id)).OrDefault());
+            hierarchy.Verify(h => h.Remove(leaf.Id), Times.Once);
+        }
+
+        [Fact]
+        public async Task RefreshCacheChecksLocalIdentityAfterAllPagesAsync()
+        {
+            var edge = ServiceIdentityTreeTest.CreateServiceIdentity("edge", null, "scope", null, true);
+            var staleLeaf = ServiceIdentityTreeTest.CreateServiceIdentity("stale", null, null, "scope", false);
+            var leaf = ServiceIdentityTreeTest.CreateServiceIdentity("leaf", null, null, "scope", false);
+            var store = GetEntityStore("cache");
+            await store.Put(edge.Id, new DeviceScopeIdentitiesCache.StoredServiceIdentity(edge).ToJson());
+            await store.Put(staleLeaf.Id, new DeviceScopeIdentitiesCache.StoredServiceIdentity(staleLeaf).ToJson());
+            var iterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            iterator.SetupSequence(i => i.HasNext).Returns(true).Returns(true).Returns(false);
+            iterator.SetupSequence(i => i.GetNext()).ReturnsAsync(new[] { leaf }).ReturnsAsync(new[] { edge });
+            var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
+            proxy.Setup(p => p.GetServiceIdentitiesIterator()).Returns(iterator.Object);
+            var cache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree(edge.Id), proxy.Object, store, TimeSpan.FromHours(1), TimeSpan.Zero);
+
+            await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(edge, (await cache.GetServiceIdentity(edge.Id)).OrDefault());
+            Assert.Equal(leaf, (await cache.GetServiceIdentity(leaf.Id)).OrDefault());
+            Assert.False((await cache.GetServiceIdentity(staleLeaf.Id)).HasValue);
+            Assert.False((await store.Get(staleLeaf.Id)).HasValue);
+            Assert.Equal("leaf;edge", (await cache.GetAuthChain(leaf.Id)).OrDefault());
         }
 
         static string GetKey() => Convert.ToBase64String(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()));
