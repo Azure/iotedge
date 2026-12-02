@@ -246,6 +246,39 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             this.CheckValidAuthChains(tree);
         }
 
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task InsertDeviceReattachesCachedModulesAsync(bool isEdgeDevice, bool restoreRemovedParent)
+        {
+            var tree = new ServiceIdentityTree(this.root.Id);
+            var device = CreateServiceIdentity("device", null, isEdgeDevice ? "deviceScope" : null, "rootScope", isEdgeDevice);
+            var module = CreateServiceIdentity(device.Id, "module", null, null, false);
+            await tree.AddOrUpdate(this.root);
+
+            if (restoreRemovedParent)
+            {
+                await tree.AddOrUpdate(device);
+            }
+
+            await tree.AddOrUpdate(module);
+            if (restoreRemovedParent)
+            {
+                Assert.Equal("device/module;device;root", (await tree.GetAuthChain(module.Id)).OrDefault());
+                await tree.Remove(device.Id);
+            }
+
+            Assert.False((await tree.GetAuthChain(module.Id)).HasValue);
+
+            await tree.AddOrUpdate(device);
+
+            Assert.Equal("device/module;device;root", (await tree.GetAuthChain(module.Id)).OrDefault());
+            Assert.False(await tree.AddOrUpdate(module));
+            Assert.Equal("device/module;device;root", (await tree.GetAuthChain(module.Id)).OrDefault());
+        }
+
         [Fact]
         public void Update_NotChanged_Test()
         {
