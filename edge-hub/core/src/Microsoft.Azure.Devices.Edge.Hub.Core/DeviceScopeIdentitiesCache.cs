@@ -182,7 +182,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     // in rapid succession.
                     this.identitiesLastRefreshTime[refreshTarget] = DateTime.UtcNow;
 
-                    await serviceIdentity.ForEachAsync(this.RefreshLeafParentAsync);
+                    await serviceIdentity.ForEachAsync(this.RefreshLocalGatewayAsync);
 
                     if (invokeServiceIdentitiesUpdated)
                     {
@@ -340,10 +340,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
-        async Task RefreshLeafParentAsync(ServiceIdentity identity)
+        async Task RefreshLocalGatewayAsync(ServiceIdentity identity)
         {
-            if (identity.IsModule || identity.IsEdgeDevice || identity.Id == this.edgeDeviceId ||
-                identity.Status != ServiceIdentityStatus.Enabled || identity.ParentScopes.Count == 0)
+            if (identity.Id == this.edgeDeviceId || identity.Status != ServiceIdentityStatus.Enabled)
             {
                 return;
             }
@@ -361,7 +360,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     return;
                 }
 
-                // Share a cooldown across leaves, including failed and empty parent lookups.
+                // Share a cooldown across identities, including failed and empty gateway lookups.
                 if (DateTime.UtcNow - this.leafParentLastRefreshTime <= this.refreshDelay)
                 {
                     Events.SkipRefreshServiceIdentity(this.edgeDeviceId, this.leafParentLastRefreshTime, this.refreshDelay);
@@ -397,10 +396,6 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     {
                         rejectionReason = "Returned gateway has no device scope.";
                     }
-                    else if (!identity.ParentScopes.Contains(gateway.DeviceScope.OrDefault()))
-                    {
-                        rejectionReason = "Returned gateway scope does not match the leaf's parent scopes.";
-                    }
 
                     if (rejectionReason != null)
                     {
@@ -419,7 +414,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 }
                 catch (Exception ex) when (!ex.IsFatal())
                 {
-                    // Keep the validated leaf identity; parent recovery must not turn it into a cache miss.
+                    // Keep the refreshed identity; gateway recovery must not turn it into a cache miss.
                     Events.ErrorRefreshingCache(ex, this.edgeDeviceId, this.edgeDeviceId);
                 }
                 finally
