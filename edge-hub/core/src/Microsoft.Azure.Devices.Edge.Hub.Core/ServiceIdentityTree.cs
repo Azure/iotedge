@@ -287,17 +287,18 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     .Where(s => s.Identity.ParentScopes.Count() > 0 && s.Identity.ParentScopes.Contains(device.DeviceScope.OrDefault()))
                     .ToList();
 
-                // Also check for any modules that should be parented to this new device
-                danglingChildren.AddRange(this.nodes
-                    .Select(kvp => kvp.Value)
-                    .Where(s => s.Identity.IsModule && s.Identity.DeviceId == device.DeviceId)
-                    .ToList()
-                    .AsEnumerable());
-
                 foreach (ServiceIdentityTreeNode child in danglingChildren)
                 {
                     newNode.AddChild(child);
                 }
+            }
+
+            foreach (ServiceIdentityTreeNode module in this.nodes
+                .Select(kvp => kvp.Value)
+                .Where(s => s.Identity.IsModule && s.Identity.DeviceId == device.DeviceId)
+                .ToList())
+            {
+                newNode.AddChild(module);
             }
         }
 

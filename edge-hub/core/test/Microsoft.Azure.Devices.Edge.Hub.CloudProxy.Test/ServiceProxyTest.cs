@@ -73,6 +73,36 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             Assert.Empty(serviceIdentities);
         }
 
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task IteratorRejectsNullScopeResultAsync(bool nestedEdgeEnabled, bool nullOnContinuation)
+        {
+            var firstPage = new ScopeResult(new[] { GetDevice("edge") }, null, "continuation");
+            var client = new Mock<IDeviceScopeApiClient>(MockBehavior.Strict);
+            client.SetupGet(c => c.TargetEdgeDeviceId).Returns("edge");
+            client.SetupSequence(c => c.GetIdentitiesInScopeAsync())
+                .ReturnsAsync(nullOnContinuation ? firstPage : null)
+                .ReturnsAsync((ScopeResult)null);
+            client.Setup(c => c.GetNextAsync("continuation")).ReturnsAsync((ScopeResult)null);
+            var provider = new Mock<IDeviceScopeApiClientProvider>(MockBehavior.Strict);
+            provider.Setup(p => p.CreateDeviceScopeClient()).Returns(client.Object);
+            provider.Setup(p => p.CreateNestedDeviceScopeClient()).Returns(client.Object);
+            provider.Setup(p => p.CreateOnBehalfOf("edge", Option.Some("continuation"))).Returns(client.Object);
+            var proxy = new ServiceProxy(provider.Object, nestedEdgeEnabled);
+            IServiceIdentitiesIterator iterator = proxy.GetServiceIdentitiesIterator();
+
+            if (nullOnContinuation)
+            {
+                Assert.Single(await iterator.GetNext());
+                Assert.True(iterator.HasNext);
+            }
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => iterator.GetNext());
+        }
+
         [Fact]
         public async Task GetServiceIdentitiy_DeviceTest()
         {
@@ -95,6 +125,24 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             // Assert
             Assert.True(serviceIdentity.HasValue);
             Assert.Equal("d1", serviceIdentity.OrDefault().Id);
+        }
+
+        [Fact]
+        public async Task GetGatewayIdentityUsesNestedDirectLookupAsync()
+        {
+            Device gateway = GetDevice("edge");
+            var client = new Mock<IDeviceScopeApiClient>(MockBehavior.Strict);
+            client.Setup(c => c.GetIdentityOnBehalfOfAsync("edge", Option.None<string>(), "edge"))
+                .ReturnsAsync(new ScopeResult(new[] { gateway }, null, null));
+            var provider = new Mock<IDeviceScopeApiClientProvider>(MockBehavior.Strict);
+            provider.Setup(p => p.CreateNestedDeviceScopeClient()).Returns(client.Object);
+            IServiceProxy proxy = new ServiceProxy(provider.Object, true);
+
+            Option<ServiceIdentity> identity = await proxy.GetServiceIdentity("edge", "edge");
+
+            Assert.Equal(gateway.ToServiceIdentity(), identity.OrDefault());
+            client.Verify(c => c.GetIdentityOnBehalfOfAsync("edge", Option.None<string>(), "edge"), Times.Once);
+            client.Verify(c => c.GetIdentitiesInScopeAsync(), Times.Never);
         }
 
         [Fact]
