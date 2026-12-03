@@ -1,3 +1,11 @@
+# 1.1.31 (2026-12-03)
+
+The following Docker images were updated because their base images changed:
+* azureiotedge-api-proxy
+
+## Bug fixes
+Update the arm32v7 and arm64v8 nginx base images to `1.30.8-trixie` ([9f26120](https://github.com/Azure/iotedge/commit/9f26120ad5d029a3c47c062abc3c484deda3ee58)). The amd64 image still uses Alpine 3.22 and picks up its patched nginx package when rebuilt.
+
 # 1.1.30 (2026-10-30)
 
 The following Docker images were updated because their base images changed:
