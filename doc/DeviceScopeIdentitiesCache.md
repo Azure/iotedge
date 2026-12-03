@@ -7,7 +7,7 @@ For configuration settings, see [Environment variables](EnvironmentVariables.md)
 When an individual module lookup returns both the module and its matching parent
 device, Edge Hub caches the parent before the module if the parent is not already
 cached, so the authentication hierarchy can build the module's upstream
-authentication chain. This uses the same response, without a separate owner
+authentication chain. This uses the same response, without an additional device
 lookup or a refresh interval change. Existing parents are left to device and bulk
 refreshes to update.
 
@@ -17,42 +17,34 @@ can still remove identities omitted from its response. Parent insertion is
 conditional: it cannot replace a cached parent or undo a parent update or removal
 that occurs while the module lookup is in flight.
 
-## Local gateway recovery after individual identity lookups
+## Leaf device identities in the device scope cache
 
-After a successful individual lookup of an enabled device or module, Edge Hub
-can recover its own missing gateway identity if the refreshed identity still
-lacks an authentication chain. This includes child Edge devices, their
-`$edgeHub` modules, and modules on non-Edge leaf devices. With nested support
-enabled, this uses `getDeviceAndModuleOnBehalfOf` without a module
+After a successful individual lookup of an enabled leaf device, Edge Hub can
+recover its own missing gateway identity with an additional device lookup. With
+nested support enabled, this uses `getDeviceAndModuleOnBehalfOf` without a module
 ID, acting on behalf of the current Edge device. The gateway is cached only when
-its ID matches the local Edge device, it is enabled, it has the IoT Edge
-capability, and its `deviceScope` is present.
-
-The self-lookup does not require the gateway's scope to match the refreshed
-identity's immediate parent scope: that identity can be a module or nested
-descendant. The hierarchy still builds chains only through known parent/scope
-relationships. Recovering the local gateway does not authorize an unrelated
-identity or supply missing intermediate ancestors.
+it is enabled, has the IoT Edge capability, and its `deviceScope` matches one of
+the leaf's `parentScopes`. The hierarchy then attaches the leaf to the gateway.
 
 This fallback does not replace a cached gateway or overwrite a gateway update
-or removal that occurs while the lookup is in flight. Concurrent identity
-refreshes share the parent lookup, and successful, empty, rejected, and failed lookups all
+or removal that occurs while the lookup is in flight. Concurrent leaf refreshes
+share the parent lookup, and successful, empty, rejected, and failed lookups all
 use the configured identity refresh cooldown before another recovery attempt.
-If recovery fails, the refreshed identity remains cached, but no authentication
-chain is synthesized.
+If recovery fails, the leaf identity remains cached, but no authentication chain
+is synthesized.
 
-This fallback makes no gateway lookup when the identity lookup fails or returns no
-identity, the identity is disabled or is the local gateway itself, the gateway is
-already cached, or the refreshed identity already has an authentication chain.
-After successful recovery, other identities reuse the cached gateway. There is
-no background retry loop: a later successful identity refresh can retry failed
-recovery after the shared cooldown, or recover a gateway that was subsequently
-removed from the cache.
-The existing lookup behavior for unknown or out-of-scope targets is unchanged.
+This direct-leaf fallback makes no gateway lookup when the leaf lookup fails or returns no
+identity, the leaf is disabled or has no parent scopes, the gateway is already
+cached, or the leaf already has an authentication chain. After successful
+recovery, other leaves reuse the cached gateway. There is no background retry
+loop: a later successful leaf refresh can retry failed recovery after the shared
+cooldown, or recover a gateway that was subsequently removed from the cache.
+The existing lookup behavior for unknown or out-of-scope leaves is unchanged.
 These counts refer to logical lookups; existing transport retries still apply.
 
-This fallback does not discover missing intermediate gateways from scope IDs or
-bypass the authorization chain required to query other devices in a nested hierarchy.
+This fallback is limited to leaves whose parent is the current Edge device. It does
+not discover missing intermediate gateways from scope IDs or bypass the
+authorization chain required to query other devices in a nested hierarchy.
 Periodic bulk refreshes can still remove identities omitted from their results.
 
 ## Missing nested gateways in the device scope cache
@@ -83,9 +75,9 @@ or removals.
 Concurrent ancestor recovery shares a lookup per gateway, with a cooldown per
 gateway/parent pair after success, empty results, rejection, or failure.
 Cooldown tracking is bounded to 1000 pairs; new pairs are deferred until an
-entry expires when that limit is reached. Post-refresh local gateway recovery
-shares this mechanism for the local gateway. Ordinary target-identity refreshes
-retain their existing retry behavior.
+entry expires when that limit is reached. The direct-leaf fallback shares this
+mechanism for the local gateway. Ordinary target-identity refreshes retain their
+existing retry behavior.
 
 A nested leaf that eventually proves out of scope can still require ancestor
 lookups first. Successful ancestors are then reused, rather than fetched for

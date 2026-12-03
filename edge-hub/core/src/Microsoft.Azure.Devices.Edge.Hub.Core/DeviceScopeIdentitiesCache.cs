@@ -188,7 +188,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     // in rapid succession.
                     this.identitiesLastRefreshTime[refreshTarget] = DateTime.UtcNow;
 
-                    await serviceIdentity.ForEachAsync(this.RefreshLocalGatewayAsync);
+                    await serviceIdentity.ForEachAsync(this.RefreshLeafParentAsync);
 
                     if (invokeServiceIdentitiesUpdated)
                     {
@@ -444,9 +444,10 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
-        async Task RefreshLocalGatewayAsync(ServiceIdentity identity)
+        async Task RefreshLeafParentAsync(ServiceIdentity identity)
         {
-            if (identity.Id == this.edgeDeviceId || identity.Status != ServiceIdentityStatus.Enabled)
+            if (identity.IsModule || identity.IsEdgeDevice || identity.Id == this.edgeDeviceId ||
+                identity.Status != ServiceIdentityStatus.Enabled || identity.ParentScopes.Count == 0)
             {
                 return;
             }
@@ -457,7 +458,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 return;
             }
 
-            await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
+            await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, g => identity.ParentScopes.Contains(g.DeviceScope.OrDefault()));
         }
 
         async Task<Option<ServiceIdentity>> RecoverGatewayAsync(string gatewayId, string parentId, Func<ServiceIdentity, bool> matchesParent)
