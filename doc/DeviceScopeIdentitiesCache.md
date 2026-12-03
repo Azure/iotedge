@@ -13,10 +13,12 @@ refreshes to update.
 
 A missing parent is not inferred: if the response omits it and it is not already
 cached, the module can still lack an authentication chain. A later bulk refresh
-can still remove identities omitted from its response. The parent existence
-check and insertion are not atomic, so a concurrent parent update can still be
-overwritten. A stale module response can also reinsert a previously removed
-parent. This is a partial mitigation, not a guarantee against stale responses.
+can still remove identities omitted from its response. For the local gateway,
+the parent existence check and insertion run under the same per-identity lock,
+and a version guard rejects responses after a concurrent gateway update or
+removal. For other parents, the existence check and insertion are not atomic,
+so a concurrent update can still be overwritten or a removed parent reinserted.
+This is a partial mitigation, not a guarantee against all stale responses.
 
 ## Leaf device identities in the device scope cache
 
