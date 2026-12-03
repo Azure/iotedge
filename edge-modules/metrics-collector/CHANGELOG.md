@@ -1,3 +1,11 @@
+# 2.0.5 (2026-12-03)
+
+The following Docker images were updated because their base images changed:
+* azureiotedge-metrics-collector
+
+## Bug fixes
+Validate Azure Monitor ingestion destinations for the cloud selected by `AzureDomain` ([#7587](https://github.com/Azure/iotedge/pull/7587)). `DataCollectionEndpoint` must use HTTPS and an official Azure Monitor ingestion host. Custom gateway URLs and IP address destinations are no longer accepted. For Private Link, use the service-provided Data Collection Endpoint URL with private DNS.
+
 # 2.0.4 (2026-10-30)
 
 The following Docker images were updated because their base images changed:

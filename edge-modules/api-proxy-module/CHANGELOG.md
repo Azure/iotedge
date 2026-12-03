@@ -1,3 +1,8 @@
+# 1.1.31 (2026-12-03)
+
+The following Docker images were updated because their base images changed:
+* azureiotedge-api-proxy
+
 # 1.1.30 (2026-10-30)
 
 The following Docker images were updated because their base images changed:
