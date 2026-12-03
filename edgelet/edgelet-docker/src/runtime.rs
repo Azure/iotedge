@@ -1054,7 +1054,7 @@ fn filter_privileged_properties(
     module_name: &str,
     create_options: &mut ContainerCreateBody,
 ) {
-    // These properties specified in ContainerCreateBody's other_properties may allow elevation of container privilege.
+    // These properties may allow elevation of container privilege.
     // Drop them if allow_elevated_docker_permissions is not set.
     const DISALLOWED_PROPERTIES: [&str; 7] = [
         "Devices",
@@ -1085,6 +1085,20 @@ fn filter_privileged_properties(
     let Some(host_config) = &mut create_options.host_config else {
         return;
     };
+
+    let original_len = host_config.other_properties.len();
+    host_config.other_properties.retain(|property, value| {
+        property.is_ascii()
+            && ((property.eq_ignore_ascii_case("NetworkMode") && value.as_str() == Some("none"))
+                || !DISALLOWED_PROPERTIES
+                    .iter()
+                    .any(|key| property.eq_ignore_ascii_case(key)))
+    });
+    if host_config.other_properties.len() != original_len {
+        log::warn!(
+            "Removing disallowed Docker HostConfig properties from module '{module_name}'. Set `allow_elevated_docker_permissions = true` in config.toml to allow usage of these properties."
+        );
+    }
 
     if remove_case_insensitive_keys(
         &mut host_config.other_properties,
@@ -1437,6 +1451,87 @@ mod tests {
             "test",
             create_options.other_properties.remove("OtherProp").unwrap()
         );
+    }
+
+    #[test]
+    fn filter_privileged_properties_handles_nested_docker_properties() {
+        let disallowed_properties = serde_json::json!({
+            "Devices": [{
+                "PathOnHost": "/dev/test-device",
+                "PathInContainer": "/dev/test-device",
+                "CgroupPermissions": "rwm",
+            }],
+            "PidMode": "host",
+            "NetworkMode": "host",
+            "IpcMode": "host",
+            "SecurityOpt": ["seccomp=unconfined"],
+            "UsernsMode": "host",
+            "CgroupParent": "/test-group",
+        });
+
+        for allow_elevated_docker_permissions in [true, false] {
+            let mut host_config = serde_json::json!({
+                "Memory": 1_048_576,
+                "RestartPolicy": {"Name": "unless-stopped"},
+            });
+            for (name, value) in disallowed_properties.as_object().unwrap() {
+                for name in [
+                    name.clone(),
+                    name.to_ascii_lowercase(),
+                    name.to_ascii_uppercase(),
+                ] {
+                    host_config
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(name, value.clone());
+                }
+            }
+
+            let mut create_options: ContainerCreateBody =
+                serde_json::from_value(serde_json::json!({
+                    "Image": "test-image",
+                    "HostConfig": host_config,
+                }))
+                .unwrap();
+            let original = serde_json::to_value(&create_options).unwrap();
+
+            filter_privileged_properties(
+                allow_elevated_docker_permissions,
+                &[],
+                &[],
+                "module1",
+                &mut create_options,
+            );
+
+            let actual = serde_json::to_value(&create_options).unwrap();
+            if allow_elevated_docker_permissions {
+                assert_eq!(actual, original);
+            } else {
+                assert_eq!(
+                    actual,
+                    serde_json::json!({
+                        "Image": "test-image",
+                        "HostConfig": {
+                            "Memory": 1_048_576,
+                            "RestartPolicy": {"Name": "unless-stopped"},
+                        },
+                    }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter_privileged_properties_preserves_none_network_mode() {
+        for key in ["NetworkMode", "networkmode", "NETWORKMODE"] {
+            let mut create_options: ContainerCreateBody =
+                serde_json::from_value(serde_json::json!({"HostConfig": {(key): "none"}})).unwrap();
+
+            filter_privileged_properties(false, &[], &[], "module1", &mut create_options);
+
+            let actual = serde_json::to_value(&create_options).unwrap();
+            assert_eq!(actual["HostConfig"][key], "none", "key: {key}");
+        }
     }
 
     #[test]
