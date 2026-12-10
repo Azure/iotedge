@@ -23,17 +23,7 @@ CI pipeline locations
 
 The [CI build](../builds/ci/ci-build.yaml) and its shared templates live under
 `builds/ci/`. The [E2E check-in pipeline](../builds/checkin/e2e-checkin.yaml)
-uses the same templates. API Proxy binaries and images are still built by the
-shared CI templates; the standalone `addons-release.yaml` and
-`addons-publish.yaml` pipelines have been retired.
-
-For existing Azure DevOps pipeline definitions, update the CI build's **YAML
-file path** to `builds/ci/ci-build.yaml`. Keep its existing definition and name
-(`Azure-IoT-Edge-Core CI Build`) so downstream pipeline resources continue to
-select its artifacts. Disable or remove the retired standalone API Proxy
-release and publish definitions in Azure DevOps. These pipeline-definition
-settings are managed outside this repository.
-
+uses the same templates.
 
 Release branch pipeline maintenance
 -----------------------------------
@@ -92,15 +82,3 @@ Our C# tests use [xUnit](https://xunit.github.io/docs/getting-started-dotnet-cor
 | Stress      | Specialized end-to-end tests for scenarios under heavy load.                                    |                                                                                       | N/A               |
 
 Besides these tests, E2E scenario testing is implemented in IotEdgeQuickstart project in smoke folder.  These tests will be run in Linux, Raspberry Pi and Windows to ensure all core IoT Edge features function correctly.
-
-### Proxy E2E environment
-
-Use the instructions and provisioning files in the `iotedge-1es-pool`
-repository to set up the Azure proxy environment and its test agents. The
-legacy provisioning templates and scripts are no longer maintained here.
-Proxy E2E tests remain in the [E2E pipeline](../builds/e2e/e2e.yaml).
-
-Configure each proxy test agent with a proxy URL reachable from both the host
-and its Docker containers (a fully qualified hostname or private IP address).
-The [E2E setup template](../builds/e2e/templates/e2e-setup.yaml) reads that URL
-from `$(Agent.ProxyUrl)`.
