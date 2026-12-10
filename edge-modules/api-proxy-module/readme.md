@@ -46,10 +46,10 @@ The *configuration path* is displayed *in blue* below. It is possible to customi
     > to cross-compile for ARM32 or ARM64. Building the ARM image also requires Docker
     > support for executing that platform (for example, QEMU registered with binfmt_misc).
 
-    All architectures use the same Dockerfile and `mcr.microsoft.com/dotnet/runtime-deps:10.0-alpine`
-    base image. The builder uses that image too, installs the repository's Rust toolchain at runtime,
-    and links against Alpine's musl and OpenSSL packages. Cross-compilation uses Clang and a
-    target-architecture APK sysroot; it does not execute ARM binaries.
+    All architectures use the same Dockerfile and base image. The builder uses that image too,
+    installs the repository's Rust toolchain at runtime, and links against Alpine's musl and
+    OpenSSL packages. Cross-compilation uses Clang and a target-architecture APK sysroot; it does
+    not execute ARM binaries.
 
 3. Tag the image as desired and push it to the container registry used for your IoT Edge deployment.
 
