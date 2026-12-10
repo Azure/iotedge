@@ -1,3 +1,15 @@
+# 1.6.9 (2026-12-10)
+
+Only Docker images are updated in this release. The daemon remains at version 1.6.4.
+
+The following Docker images were updated because their base images changed:
+* azureiotedge-agent
+* azureiotedge-hub
+* azureiotedge-simulated-temperature-sensor
+* azureiotedge-diagnostics (remains at version 1.6.4 to match the daemon)
+
+The refreshed .NET 10 Alpine base images include zlib 1.4-r0, which addresses [CVE-2026-4738](https://security.alpinelinux.org/vuln/CVE-2026-4738).
+
 # 1.6.8 (2026-10-30)
 
 Only Docker images are updated in this release. The daemon remains at version 1.6.4.
