@@ -180,7 +180,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     Events.RefreshingServiceIdentity(refreshTarget);
                     Option<ServiceIdentity> serviceIdentity = await this.GetServiceIdentityFromService(refreshTarget, onBehalfOfDevice);
                     await serviceIdentity
-                        .Map(s => this.HandleNewServiceIdentity(s))
+                        .Map<Task>(s => this.HandleNewServiceIdentity(s))
                         .GetOrElse(() => this.HandleNoServiceIdentity(refreshTarget));
 
                     // Update the timestamp for this identity so we
@@ -428,7 +428,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         await this.serviceProxy.GetServiceIdentity(parts[0], parts[1], onBehalfOfDevice);
                     if (version.HasValue)
                     {
-                        await parent.ForEachAsync(p => this.HandleNewServiceIdentity(p, version));
+                        await parent.ForEachAsync(async p =>
+                        {
+                            if (await this.HandleNewServiceIdentity(p, version))
+                            {
+                                Events.ParentIdentityRestored(p.Id, targetId);
+                            }
+                        });
                     }
 
                     return identity;
@@ -475,9 +481,26 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         {
                             Events.RefreshingServiceIdentity(gatewayId);
                             Option<ServiceIdentity> identity = await this.serviceProxy.GetServiceIdentity(gatewayId, parentId);
-                            await identity
-                                .Filter(g => IsEnabledGateway(g, gatewayId) && matchesParent(g))
-                                .ForEachAsync(g => this.HandleNewServiceIdentity(g, version));
+                            if (!identity.HasValue)
+                            {
+                                Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup returned no gateway identity.");
+                            }
+                            else
+                            {
+                                ServiceIdentity gateway = identity.OrDefault();
+                                if (!IsEnabledGateway(gateway, gatewayId) || !matchesParent(gateway))
+                                {
+                                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup did not return an enabled Edge gateway with the expected ID and scope.");
+                                }
+                                else if (await this.HandleNewServiceIdentity(gateway, version))
+                                {
+                                    Events.GatewayIdentityRestored(gatewayId, parentId);
+                                }
+                                else
+                                {
+                                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Gateway was cached or changed while the lookup was in flight.");
+                                }
+                            }
                         }
                     }
                     catch (Exception ex) when (!ex.IsFatal())
@@ -709,7 +732,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
-        async Task HandleNewServiceIdentity(ServiceIdentity serviceIdentity, long? expectedRecoveryVersion = null)
+        async Task<bool> HandleNewServiceIdentity(ServiceIdentity serviceIdentity, long? expectedRecoveryVersion = null)
         {
             Option<ServiceIdentity> existing;
             bool hasChanged;
@@ -720,7 +743,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 if (expectedRecoveryVersion.HasValue &&
                     (existing.HasValue || !this.recoveryVersions.TryGetValue(serviceIdentity.Id, out long version) || version != expectedRecoveryVersion.Value))
                 {
-                    return;
+                    return false;
                 }
 
                 this.recoveryVersions.TryRemove(serviceIdentity.Id, out _);
@@ -736,6 +759,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 this.ServiceIdentityUpdated?.Invoke(this, serviceIdentity);
             }
+
+            return hasChanged;
         }
 
         internal class ServiceIdentityStore : IDisposable
@@ -866,6 +891,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 GettingServiceIdentity,
                 VerifyServiceIdentity,
                 RetryCycle,
+                ParentIdentityRestored,
+                GatewayIdentityRestored,
+                GatewayRecoveryRejected,
             }
 
             public static void Created() =>
@@ -918,6 +946,15 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             public static void AddInScope(string id) =>
                 Log.LogDebug((int)EventIds.AddInScope, $"{id} is in device scope, adding to cache.");
+
+            public static void ParentIdentityRestored(string parentId, string moduleId) =>
+                Log.LogInformation((int)EventIds.ParentIdentityRestored, $"Restored missing parent identity '{parentId}' during module identity lookup for '{moduleId}'.");
+
+            public static void GatewayIdentityRestored(string gatewayId, string identityId) =>
+                Log.LogInformation((int)EventIds.GatewayIdentityRestored, $"Recovered missing gateway identity '{gatewayId}' while refreshing '{identityId}'.");
+
+            public static void GatewayRecoveryRejected(string gatewayId, string identityId, string reason) =>
+                Log.LogInformation((int)EventIds.GatewayRecoveryRejected, $"Gateway recovery for '{gatewayId}' while refreshing '{identityId}' was rejected: {reason}");
 
             public static void GettingServiceIdentity(string id) =>
                 Log.LogDebug((int)EventIds.GettingServiceIdentity, $"Getting service identity for {id}");
