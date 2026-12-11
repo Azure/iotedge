@@ -214,6 +214,12 @@ mod tests {
 
     #[test]
     fn parse_query_since_until() {
+        // Time query keys to check, paired to a function pointer to get the parsed value.
+        // Wrap the until() function so its signature matches since()
+        fn get_until(opts: &edgelet_core::LogOptions) -> i32 {
+            opts.until().unwrap()
+        }
+
         let uri = "/modules/testModule/logs";
 
         // Default value when not provided
@@ -224,12 +230,6 @@ mod tests {
         let route = test_route_ok!(uri);
         let log_options = route.log_options().unwrap();
         assert_eq!(None, log_options.until());
-
-        // Time query keys to check, paired to a function pointer to get the parsed value.
-        // Wrap the until() function so its signature matches since()
-        fn get_until(opts: &edgelet_core::LogOptions) -> i32 {
-            opts.until().unwrap()
-        }
 
         let keys = vec![
             (

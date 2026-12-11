@@ -227,7 +227,7 @@ pub struct PacketIdentifier(u16);
 impl PacketIdentifier {
     /// Returns the largest value that is a valid packet identifier.
     pub const fn max_value() -> Self {
-        PacketIdentifier(u16::max_value())
+        PacketIdentifier(u16::MAX)
     }
 
     /// Convert the given raw packet identifier into this type.

@@ -73,13 +73,13 @@ pub fn runtime_state(
             .with_started_at(
                 state
                     .started_at
-                    .and_then(|d| if d == MIN_DATE { None } else { Some(d) })
+                    .filter(|d| d != MIN_DATE)
                     .and_then(|started_at| started_at.parse().ok()),
             )
             .with_finished_at(
                 state
                     .finished_at
-                    .and_then(|d| if d == MIN_DATE { None } else { Some(d) })
+                    .filter(|d| d == MIN_DATE)
                     .and_then(|finished_at| finished_at.parse().ok()),
             )
             .with_image_id(id)

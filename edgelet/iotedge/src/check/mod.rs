@@ -532,8 +532,7 @@ impl Check {
                             id: "(aziot-identity-service-error)".into(),
                             description: format!(
                                 "aziot-identity-service checks unavailable - could not communicate with '{}' binary.",
-                                &self
-                                    .aziot_bin
+                                self.aziot_bin
                                     .to_str()
                                     .expect("aziot_bin should be valid UTF-8")
                             ),
@@ -817,15 +816,15 @@ mod tests {
 
         if let EdgeDaemonProxyState::Set = edge_daemon_proxy_state {
             check.aziot_edge_proxy = Some(env_proxy_uri.to_string());
-        };
+        }
 
         if let IdentityDaemonProxyState::Set = identity_daemon_proxy_state {
             check.aziot_identity_proxy = Some(env_proxy_uri.to_string());
-        };
+        }
 
         if let MobyProxyState::Set = moby_proxy_state {
             check.docker_proxy = Some(env_proxy_uri.to_string());
-        };
+        }
 
         match expected_check_result {
             ExpectedCheckResult::Success => {

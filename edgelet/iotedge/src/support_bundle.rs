@@ -44,14 +44,14 @@ where
         println!("Making support bundle");
 
         let output_location = self.output_location.clone();
-        let (mut bundle, _size) = make_bundle(
+        let (mut bundle, _size) = Box::pin(make_bundle(
             self.output_location,
             self.log_options,
             self.include_ms_only,
             self.verbose,
             self.iothub_hostname,
             &self.runtime,
-        )
+        ))
         .await
         .context(Error::SupportBundle)?;
 

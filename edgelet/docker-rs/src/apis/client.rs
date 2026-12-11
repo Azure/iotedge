@@ -519,6 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::unreadable_literal)] // the literals are timestamps
     async fn images_list_null_repo_tags() {
         let payload = format!(
             "[{}]",
