@@ -18,6 +18,12 @@ Our builds fall into these categories:
 | Build Release                        | Builds IoT Edge packages and Docker images for final release                                             | Manual                                         | Linux (amd64, aarch64, arm32v7) |
 | Publish Release                      | Publishes IoT Edge packages and Docker images to public release locations.                               | Manual                                         | Linux (amd64, aarch64, arm32v7) |
 
+CI pipeline locations
+---------------------
+
+The [CI build](../builds/ci/ci-build.yaml) and its shared templates live under
+`builds/ci/`. The [E2E check-in pipeline](../builds/checkin/e2e-checkin.yaml)
+uses the same templates.
 
 Release branch pipeline maintenance
 -----------------------------------
@@ -30,7 +36,7 @@ reduce contention for shared test agents.
 
 | Pipeline | main (1.7) | release/1.6 | release/1.5 (temporary) |
 |----------|------------|-------------|------------------------|
-| [CI build](../builds/misc/ci-build.yaml) | Monday 15:00 | Monday 15:00 | Monday 15:00 |
+| [CI build](../builds/ci/ci-build.yaml) | Monday 15:00 | Monday 15:00 | Monday 15:00 |
 | [Connectivity](../builds/e2e/connectivity.yaml) | Sunday 00:00 | Monday 00:00 | Tuesday 00:00 |
 | [Nested E2E](../builds/e2e/nested-e2e.yaml) | Wednesday 00:00 | Thursday 00:00 | Friday 00:00 |
 | [ISA-95](../builds/e2e/isa-95-smoke-test.yaml) | Daily 00:00 | Daily 08:00 | Daily 16:00 |
