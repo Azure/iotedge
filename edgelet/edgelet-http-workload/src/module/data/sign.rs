@@ -270,9 +270,10 @@ mod tests {
             let identities = client.identities.lock().await;
 
             identities.replace_with(|identities| {
-                let mut identity = match identities.remove("testModule").unwrap() {
-                    aziot_identity_common::Identity::Aziot(identity) => identity,
-                    _ => panic!(),
+                let aziot_identity_common::Identity::Aziot(mut identity) =
+                    identities.remove("testModule").unwrap()
+                else {
+                    panic!()
                 };
 
                 identity.auth = None;
@@ -304,9 +305,10 @@ mod tests {
             let identities = client.identities.lock().await;
 
             identities.replace_with(|identities| {
-                let mut identity = match identities.remove("testModule").unwrap() {
-                    aziot_identity_common::Identity::Aziot(identity) => identity,
-                    _ => panic!(),
+                let aziot_identity_common::Identity::Aziot(mut identity) =
+                    identities.remove("testModule").unwrap()
+                else {
+                    panic!()
                 };
 
                 let mut auth = identity.auth.clone().unwrap();

@@ -65,7 +65,7 @@ where
     async fn post(self, _body: Option<Self::PostBody>) -> http_common::server::RouteResponse {
         edgelet_http::auth_caller(&self.module_id, self.pid, &self.runtime).await?;
 
-        let cert_id = format!("aziot-edged/module/{}:identity", &self.module_id);
+        let cert_id = format!("aziot-edged/module/{}:identity", self.module_id);
 
         let subject_alt_names = vec![super::SubjectAltName::Dns(self.module_uri)];
 

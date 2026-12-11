@@ -50,14 +50,14 @@ pub async fn make_bundle(
             let buffer = File::create(&location).context(Error::SupportBundle)?;
             let zip_writer = ZipWriter::new(buffer);
 
-            let (reader, size) = write_all(
+            let (reader, size) = Box::pin(write_all(
                 zip_writer,
                 log_options,
                 include_ms_only,
                 verbose,
                 iothub_hostname,
                 runtime,
-            )
+            ))
             .await?;
 
             Ok((Box::new(reader), size))
@@ -66,14 +66,14 @@ pub async fn make_bundle(
             let buffer = Box::new(Cursor::new(Vec::new()));
             let zip_writer = ZipWriter::new(buffer);
 
-            let (reader, size) = write_all(
+            let (reader, size) = Box::pin(write_all(
                 zip_writer,
                 log_options,
                 include_ms_only,
                 verbose,
                 iothub_hostname,
                 runtime,
-            )
+            ))
             .await?;
 
             Ok((Box::new(reader), size))

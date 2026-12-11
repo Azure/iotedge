@@ -132,8 +132,6 @@ mod tests {
         assert!(max_retries > u32::MAX);
 
         let max_retries = super::MaxRetries::Num(10);
-        assert!(max_retries > 9);
-        assert!(max_retries == 10);
-        assert!(max_retries < 11);
+        assert_eq!(max_retries, 10);
     }
 }

@@ -356,7 +356,7 @@ mod tests {
         let mut cert_2_pem = cert_2.to_pem().unwrap();
         cert_1_pem.append(&mut cert_2_pem);
 
-        let test_cert_chain = vec![cert_1, cert_2];
+        let test_cert_chain = [cert_1, cert_2];
 
         {
             let cert_client = renewal.cert_client.lock().await;

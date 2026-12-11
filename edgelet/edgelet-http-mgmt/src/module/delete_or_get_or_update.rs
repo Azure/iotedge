@@ -178,9 +178,9 @@ mod tests {
         assert_eq!("true", route.start.unwrap());
 
         // Extra character at beginning of URI
-        test_route_err!(&format!("a{}", TEST_PATH));
+        test_route_err!(&format!("a{TEST_PATH}"));
 
         // Extra character at end of URI
-        test_route_err!(&format!("{}/", TEST_PATH));
+        test_route_err!(&format!("{TEST_PATH}/"));
     }
 }
