@@ -97,7 +97,7 @@ impl Client {
                 reset_session: true,
                 acked: 0,
             },
-            previous_request_id: u8::max_value(),
+            previous_request_id: u8::MAX,
 
             desired_properties: crate::twin_state::desired::State::new(max_back_off, keep_alive),
             reported_properties: crate::twin_state::reported::State::new(max_back_off, keep_alive),
