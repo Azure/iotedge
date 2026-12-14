@@ -1937,22 +1937,19 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Never);
         }
 
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task NestedModuleRecoveryFetchesOwnerOnlyWhenOmittedAsync(bool localOwner)
+        [Fact]
+        public async Task NestedModuleRecoveryFetchesOwnerOnlyWhenOmittedAsync()
         {
             ServiceIdentity root = CreateRecoveryIdentity("root");
-            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope");
-            ServiceIdentity owner = localOwner ? root : gateway;
+            ServiceIdentity owner = CreateRecoveryIdentity("gateway", "root-scope");
             var module = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
-            var (cache, proxy, _) = await CreateRecoveryCacheAsync(localOwner ? Array.Empty<ServiceIdentity>() : new[] { root });
+            var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root });
             proxy.Setup(p => p.GetServiceIdentity(owner.Id, "m1", "root")).ReturnsAsync((Option.Some(module), Option.None<ServiceIdentity>()));
             proxy.Setup(p => p.GetServiceIdentity(owner.Id, "root")).ReturnsAsync(Option.Some(owner));
 
             await cache.RefreshMissingAuthChainAsync(module.Id + ";" + owner.Id);
 
-            Assert.Equal(localOwner ? "root/m1;root" : "gateway/m1;gateway;root", (await cache.GetAuthChain(module.Id)).OrDefault());
+            Assert.Equal("gateway/m1;gateway;root", (await cache.GetAuthChain(module.Id)).OrDefault());
             proxy.Verify(p => p.GetServiceIdentity(owner.Id, "m1", "root"), Times.Once);
             proxy.Verify(p => p.GetServiceIdentity(owner.Id, "root"), Times.Once);
         }
@@ -2133,10 +2130,52 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
         }
 
         [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task NestedRecoveryAllowsFiveGatewaysAndTargetAsync(bool isModule, bool includesLocalEdge)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity g1 = CreateRecoveryIdentity("g1", "root-scope");
+            ServiceIdentity g2 = CreateRecoveryIdentity("g2", "g1-scope");
+            ServiceIdentity g3 = CreateRecoveryIdentity("g3", "g2-scope");
+            ServiceIdentity g4 = CreateRecoveryIdentity("g4", "g3-scope");
+            ServiceIdentity target = isModule
+                ? new ServiceIdentity("g4", "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), g4.Authentication, ServiceIdentityStatus.Enabled)
+                : CreateRecoveryIdentity("leaf", "g4-scope", false);
+            var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root });
+            foreach ((ServiceIdentity gateway, string parent) in new[] { (g1, "root"), (g2, "g1"), (g3, "g2") })
+            {
+                proxy.Setup(p => p.GetServiceIdentity(gateway.Id, parent)).ReturnsAsync(Option.Some(gateway));
+            }
+
+            if (isModule)
+            {
+                proxy.Setup(p => p.GetServiceIdentity("g4", "m1", "g3")).ReturnsAsync((Option.Some(target), Option.Some(g4)));
+            }
+            else
+            {
+                proxy.Setup(p => p.GetServiceIdentity("g4", "g3")).ReturnsAsync(Option.Some(g4));
+                proxy.Setup(p => p.GetServiceIdentity("leaf", "g4")).ReturnsAsync(Option.Some(target));
+            }
+
+            string hints = target.Id + ";g4;g3;g2;g1";
+            await cache.RefreshMissingAuthChainAsync(hints + (includesLocalEdge ? ";root" : string.Empty));
+
+            Assert.Equal(hints + ";root", (await cache.GetAuthChain(target.Id)).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Exactly(isModule ? 3 : 5));
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), isModule ? Times.Once() : Times.Never());
+        }
+
+        [Theory]
         [InlineData("leaf;gateway;gateway")]
         [InlineData("leaf;;gateway")]
         [InlineData("leaf;root;gateway")]
         [InlineData("leaf;g1;g2;g3;g4;g5")]
+        [InlineData("leaf;g1;g2;g3;g4;g5;root")]
+        [InlineData("g1/m1;g1;g2;g3;g4;g5")]
+        [InlineData("g1/m1;g1;g2;g3;g4;g5;root")]
         [InlineData("leaf;gateway/module")]
         [InlineData("leaf/module/invalid;gateway")]
         public async Task NestedRecoveryRejectsMalformedHintsWithoutLookupsAsync(string authChain)

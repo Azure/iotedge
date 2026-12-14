@@ -19,6 +19,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
     public sealed class DeviceScopeIdentitiesCache : IDeviceScopeIdentitiesCache
     {
+        // Five Edge gateways plus a leaf or module target (see ServiceIdentityTree).
         const int MaxAuthChainIds = 6;
         const int MaxGatewayRefreshEntries = 1000;
 
@@ -231,42 +232,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 return;
             }
 
-            List<string> ids = authChain.Split(';').ToList();
-            if (ids.Count > MaxAuthChainIds || ids.Any(string.IsNullOrWhiteSpace) ||
-                ids.Distinct(StringComparer.Ordinal).Count() != ids.Count ||
-                ids.Skip(1).Any(id => id.Contains('/')) ||
-                (ids.Contains(this.edgeDeviceId) && ids.Last() != this.edgeDeviceId))
-            {
-                return;
-            }
-
-            if (ids.Last() != this.edgeDeviceId)
-            {
-                ids.Add(this.edgeDeviceId);
-            }
-
-            string[] targetParts = ids[0].Split('/');
-            if (ids.Count > MaxAuthChainIds || targetParts.Length > 2 || targetParts.Any(string.IsNullOrWhiteSpace) ||
-                (targetIsEdgeDevice && targetParts.Length != 1))
+            if (!this.TryParseRecoveryAuthChain(authChain, targetIsEdgeDevice, out List<string> ids, out string[] targetParts))
             {
                 return;
             }
 
             try
             {
-                // A missing module's response supplies its owner. Do not fetch that owner twice.
+                // A missing module's response may supply its owner. Defer a separate owner lookup.
                 bool missingTarget = !await this.serviceIdentityHierarchy.Contains(ids[0]);
-                bool bundledOwner = missingTarget && targetParts.Length == 2 && ids.Count > 1 && ids[1] == targetParts[0];
-                if (bundledOwner && targetParts[0] == this.edgeDeviceId && ids.Count == 2)
-                {
-                    await this.RefreshServiceIdentityInternal(ids[0], this.edgeDeviceId, false);
-                    if (await this.serviceIdentityHierarchy.Contains(ids[0]))
-                    {
-                        await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
-                    }
-
-                    return;
-                }
+                bool deferOwnerRecoveryToModuleLookup = missingTarget && targetParts.Length == 2 && ids.Count > 1 && ids[1] == targetParts[0];
 
                 Option<ServiceIdentity> parent = Option.None<ServiceIdentity>();
                 int parentIndex = ids.Count - 1;
@@ -288,7 +263,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
                 for (int i = parentIndex - 1; i > 0 && parent.HasValue; --i)
                 {
-                    if (i == 1 && bundledOwner)
+                    if (i == 1 && deferOwnerRecoveryToModuleLookup)
                     {
                         continue;
                     }
@@ -310,7 +285,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 else if (!(await this.serviceIdentityHierarchy.GetAuthChain(ids[0])).HasValue)
                 {
                     await this.RefreshServiceIdentityInternal(ids[0], gateway.Id, false);
-                    if (bundledOwner && await this.serviceIdentityHierarchy.Contains(ids[0]))
+                    if (deferOwnerRecoveryToModuleLookup && await this.serviceIdentityHierarchy.Contains(ids[0]))
                     {
                         await this.RecoverGatewayAsync(targetParts[0], gateway.Id, g => g.ParentScopes.Contains(gateway.DeviceScope.OrDefault()));
                     }
@@ -448,6 +423,33 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 return await this.serviceProxy.GetServiceIdentity(targetId, onBehalfOfDevice);
             }
+        }
+
+        bool TryParseRecoveryAuthChain(string authChain, bool targetIsEdgeDevice, out List<string> ids, out string[] targetParts)
+        {
+            ids = authChain.Split(';').ToList();
+            targetParts = Array.Empty<string>();
+            if (ids.Count > MaxAuthChainIds || ids.Any(string.IsNullOrWhiteSpace) ||
+                ids.Distinct(StringComparer.Ordinal).Count() != ids.Count ||
+                ids.Skip(1).Any(id => id.Contains('/')) ||
+                (ids.Contains(this.edgeDeviceId) && ids.Last() != this.edgeDeviceId))
+            {
+                return false;
+            }
+
+            if (ids.Last() != this.edgeDeviceId)
+            {
+                ids.Add(this.edgeDeviceId);
+            }
+
+            targetParts = ids[0].Split('/');
+            if (ids.Count > MaxAuthChainIds || targetParts.Length > 2 || targetParts.Any(string.IsNullOrWhiteSpace) ||
+                (targetIsEdgeDevice && targetParts.Length != 1))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         async Task RefreshLeafParentAsync(ServiceIdentity identity)
