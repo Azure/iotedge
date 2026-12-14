@@ -21,7 +21,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
     {
         // Five Edge gateways plus a leaf or module target (see ServiceIdentityTree).
         const int MaxAuthChainIds = 6;
-        const int MaxGatewayRefreshEntries = 1000;
+        const int MaxGatewayRecoveryCooldownEntries = 1000;
 
         static readonly TimeSpan defaultInitializationRefreshDelay = TimeSpan.FromSeconds(60);
 
@@ -237,63 +237,40 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 return;
             }
 
+            string targetId = ids[0];
             try
             {
                 // A missing module's response may supply its owner. Defer a separate owner lookup.
-                bool missingTarget = !await this.serviceIdentityHierarchy.Contains(ids[0]);
-                bool deferOwnerRecoveryToModuleLookup = missingTarget && targetParts.Length == 2 && ids.Count > 1 && ids[1] == targetParts[0];
+                bool deferOwnerRecoveryToModuleLookup =
+                    targetParts.Length == 2 &&
+                    ids.Count > 1 &&
+                    ids[1] == targetParts[0] &&
+                    !await this.serviceIdentityHierarchy.Contains(targetId);
 
-                Option<ServiceIdentity> parent = Option.None<ServiceIdentity>();
-                int parentIndex = ids.Count - 1;
-                for (int i = 1; i < ids.Count; ++i)
-                {
-                    Option<ServiceIdentity> candidate = (await this.serviceIdentityHierarchy.Get(ids[i])).Filter(g => IsEnabledGateway(g, ids[i]));
-                    if (candidate.HasValue && (await this.serviceIdentityHierarchy.GetAuthChain(ids[i])).HasValue)
-                    {
-                        parent = candidate;
-                        parentIndex = i;
-                        break;
-                    }
-                }
-
-                if (!parent.HasValue)
-                {
-                    parent = await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
-                }
-
-                for (int i = parentIndex - 1; i > 0 && parent.HasValue; --i)
-                {
-                    if (i == 1 && deferOwnerRecoveryToModuleLookup)
-                    {
-                        continue;
-                    }
-
-                    ServiceIdentity validatedParent = parent.OrDefault();
-                    parent = await this.RecoverGatewayAsync(ids[i], validatedParent.Id, g => g.ParentScopes.Contains(validatedParent.DeviceScope.OrDefault()));
-                }
-
-                if (!parent.HasValue || ids[0] == this.edgeDeviceId)
+                Option<ServiceIdentity> currentParent = await this.RecoverAncestorChainAsync(ids, deferOwnerRecoveryToModuleLookup);
+                if (!currentParent.HasValue || targetId == this.edgeDeviceId)
                 {
                     return;
                 }
 
-                ServiceIdentity gateway = parent.OrDefault();
+                ServiceIdentity lookupGateway = currentParent.OrDefault();
                 if (targetIsEdgeDevice)
                 {
-                    await this.RecoverGatewayAsync(ids[0], gateway.Id, g => g.ParentScopes.Contains(gateway.DeviceScope.OrDefault()));
+                    await this.RecoverGatewayAsync(targetId, lookupGateway.Id, g => g.ParentScopes.Contains(lookupGateway.DeviceScope.OrDefault()));
                 }
-                else if (!(await this.serviceIdentityHierarchy.GetAuthChain(ids[0])).HasValue)
+                else if (!(await this.serviceIdentityHierarchy.GetAuthChain(targetId)).HasValue)
                 {
-                    await this.RefreshServiceIdentityInternal(ids[0], gateway.Id, false);
-                    if (deferOwnerRecoveryToModuleLookup && await this.serviceIdentityHierarchy.Contains(ids[0]))
+                    await this.RefreshServiceIdentityInternal(targetId, lookupGateway.Id, false);
+                    // An upstream gateway can lose the owner while assembling the module response.
+                    if (deferOwnerRecoveryToModuleLookup && await this.serviceIdentityHierarchy.Contains(targetId))
                     {
-                        await this.RecoverGatewayAsync(targetParts[0], gateway.Id, g => g.ParentScopes.Contains(gateway.DeviceScope.OrDefault()));
+                        await this.RecoverGatewayAsync(targetParts[0], lookupGateway.Id, g => g.ParentScopes.Contains(lookupGateway.DeviceScope.OrDefault()));
                     }
                 }
             }
             catch (Exception ex) when (!ex.IsFatal())
             {
-                Events.ErrorRefreshingCache(ex, ids[0], this.edgeDeviceId);
+                Events.ErrorRefreshingCache(ex, targetId, this.edgeDeviceId);
             }
             finally
             {
@@ -452,6 +429,52 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             return true;
         }
 
+        async Task<Option<ServiceIdentity>> RecoverAncestorChainAsync(IList<string> ids, bool deferOwnerRecoveryToModuleLookup)
+        {
+            Option<ServiceIdentity> currentParent = Option.None<ServiceIdentity>();
+            int anchorIndex = ids.Count - 1;
+            for (int i = 1; i < ids.Count; ++i)
+            {
+                Option<ServiceIdentity> candidate = await this.serviceIdentityHierarchy.Get(ids[i]);
+                if (!candidate.HasValue)
+                {
+                    continue;
+                }
+
+                ServiceIdentity identity = candidate.OrDefault();
+                if (identity.Status == ServiceIdentityStatus.Disabled)
+                {
+                    Events.GatewayRecoveryRejected(identity.Id, ids[0], "Cached gateway is disabled.");
+                    return Option.None<ServiceIdentity>();
+                }
+
+                if (IsEnabledGateway(identity, ids[i]) && (await this.serviceIdentityHierarchy.GetAuthChain(ids[i])).HasValue)
+                {
+                    currentParent = candidate;
+                    anchorIndex = i;
+                    break;
+                }
+            }
+
+            if (!currentParent.HasValue)
+            {
+                currentParent = await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
+            }
+
+            for (int i = anchorIndex - 1; i > 0 && currentParent.HasValue; --i)
+            {
+                if (i == 1 && deferOwnerRecoveryToModuleLookup)
+                {
+                    continue;
+                }
+
+                ServiceIdentity validatedParent = currentParent.OrDefault();
+                currentParent = await this.RecoverGatewayAsync(ids[i], validatedParent.Id, g => g.ParentScopes.Contains(validatedParent.DeviceScope.OrDefault()));
+            }
+
+            return currentParent;
+        }
+
         async Task RefreshLeafParentAsync(ServiceIdentity identity)
         {
             if (identity.IsModule || identity.IsEdgeDevice || identity.Id == this.edgeDeviceId ||
@@ -475,53 +498,61 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 if (!await this.serviceIdentityHierarchy.Contains(gatewayId) && this.TryStartGatewayRefresh(gatewayId, parentId))
                 {
-                    long? version = null;
-                    try
-                    {
-                        version = await this.BeginRecoveryAsync(gatewayId);
-                        if (version.HasValue)
-                        {
-                            Events.RefreshingServiceIdentity(gatewayId);
-                            Option<ServiceIdentity> identity = await this.serviceProxy.GetServiceIdentity(gatewayId, parentId);
-                            if (!identity.HasValue)
-                            {
-                                Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup returned no gateway identity.");
-                            }
-                            else
-                            {
-                                ServiceIdentity gateway = identity.OrDefault();
-                                if (!IsEnabledGateway(gateway, gatewayId) || !matchesParent(gateway))
-                                {
-                                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup did not return an enabled Edge gateway with the expected ID and scope.");
-                                }
-                                else if (await this.HandleNewServiceIdentity(gateway, version))
-                                {
-                                    Events.GatewayIdentityRestored(gatewayId, parentId);
-                                }
-                                else
-                                {
-                                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Gateway was cached or changed while the lookup was in flight.");
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception ex) when (!ex.IsFatal())
-                    {
-                        Events.ErrorRefreshingCache(ex, gatewayId, parentId);
-                    }
-                    finally
-                    {
-                        await this.EndRecoveryAsync(gatewayId, version);
-                        lock (this.gatewayRefreshTimesLock)
-                        {
-                            this.gatewayRefreshTimes[(gatewayId, parentId)] = DateTime.UtcNow;
-                        }
-                    }
+                    await this.FetchAndCacheMissingGatewayAsync(gatewayId, parentId, matchesParent);
                 }
 
                 Option<ServiceIdentity> result = (await this.serviceIdentityHierarchy.Get(gatewayId))
                     .Filter(g => IsEnabledGateway(g, gatewayId) && matchesParent(g));
                 return (await this.serviceIdentityHierarchy.GetAuthChain(gatewayId)).HasValue ? result : Option.None<ServiceIdentity>();
+            }
+        }
+
+        async Task FetchAndCacheMissingGatewayAsync(string gatewayId, string parentId, Func<ServiceIdentity, bool> matchesParent)
+        {
+            long? version = null;
+            try
+            {
+                version = await this.BeginRecoveryAsync(gatewayId);
+                if (!version.HasValue)
+                {
+                    return;
+                }
+
+                Events.RefreshingServiceIdentity(gatewayId);
+                Option<ServiceIdentity> identity = await this.serviceProxy.GetServiceIdentity(gatewayId, parentId);
+                if (!identity.HasValue)
+                {
+                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup returned no gateway identity.");
+                    return;
+                }
+
+                ServiceIdentity gateway = identity.OrDefault();
+                if (!IsEnabledGateway(gateway, gatewayId) || !matchesParent(gateway))
+                {
+                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Lookup did not return an enabled Edge gateway with the expected ID and scope.");
+                    return;
+                }
+
+                if (await this.HandleNewServiceIdentity(gateway, version))
+                {
+                    Events.GatewayIdentityRestored(gatewayId, parentId);
+                }
+                else
+                {
+                    Events.GatewayRecoveryRejected(gatewayId, parentId, "Gateway was cached or changed while the lookup was in flight.");
+                }
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                Events.ErrorRefreshingCache(ex, gatewayId, parentId);
+            }
+            finally
+            {
+                await this.EndRecoveryAsync(gatewayId, version);
+                lock (this.gatewayRefreshTimesLock)
+                {
+                    this.gatewayRefreshTimes[(gatewayId, parentId)] = DateTime.UtcNow;
+                }
             }
         }
 
@@ -546,8 +577,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 }
 
                 // Bound state derived from untrusted chain hints without evicting active cooldowns.
-                if (this.gatewayRefreshTimes.Count >= MaxGatewayRefreshEntries)
+                if (this.gatewayRefreshTimes.Count >= MaxGatewayRecoveryCooldownEntries)
                 {
+                    Events.GatewayRecoveryRejected(gatewayId, parentId, $"Gateway recovery cooldown tracking is at capacity ({MaxGatewayRecoveryCooldownEntries} entries).");
                     return false;
                 }
 

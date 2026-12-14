@@ -2030,6 +2030,28 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
         }
 
         [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task NestedRecoveryStopsAtCachedDisabledGatewayAsync(bool isModule, bool cacheRoot)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope", status: ServiceIdentityStatus.Disabled);
+            var module = new ServiceIdentity("gateway", "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), gateway.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, _) = await CreateRecoveryCacheAsync(cacheRoot ? new[] { root, gateway } : new[] { gateway });
+            proxy.Setup(p => p.GetServiceIdentity("root", "root")).ReturnsAsync(Option.Some(root));
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "m1", "root")).ReturnsAsync((Option.Some(module), Option.Some(gateway)));
+            string targetId = isModule ? module.Id : "leaf";
+
+            await cache.RefreshMissingAuthChainAsync(targetId + ";gateway");
+
+            Assert.Equal(gateway, (await cache.GetServiceIdentity("gateway")).OrDefault());
+            Assert.False((await cache.GetAuthChain(targetId)).HasValue);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
         [InlineData(true)]
         [InlineData(false)]
         public async Task ConcurrentNestedRecoverySharesGatewayLookupAsync(bool found)
