@@ -189,7 +189,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     // in rapid succession.
                     this.identitiesLastRefreshTime[refreshTarget] = DateTime.UtcNow;
 
-                    await serviceIdentity.ForEachAsync(this.RefreshLeafParentAsync);
+                    await serviceIdentity.ForEachAsync(this.RefreshLocalGatewayAsync);
 
                     if (invokeServiceIdentitiesUpdated)
                     {
@@ -475,10 +475,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             return currentParent;
         }
 
-        async Task RefreshLeafParentAsync(ServiceIdentity identity)
+        async Task RefreshLocalGatewayAsync(ServiceIdentity identity)
         {
-            if (identity.IsModule || identity.IsEdgeDevice || identity.Id == this.edgeDeviceId ||
-                identity.Status != ServiceIdentityStatus.Enabled || identity.ParentScopes.Count == 0)
+            if (identity.Id == this.edgeDeviceId || identity.Status != ServiceIdentityStatus.Enabled)
             {
                 return;
             }
@@ -489,7 +488,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 return;
             }
 
-            await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, g => identity.ParentScopes.Contains(g.DeviceScope.OrDefault()));
+            await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
         }
 
         async Task<Option<ServiceIdentity>> RecoverGatewayAsync(string gatewayId, string parentId, Func<ServiceIdentity, bool> matchesParent)
@@ -690,6 +689,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 Events.StartingRefreshCycle();
                 var currentCacheIds = new List<string>();
+                bool processingFailed = false;
                 IServiceIdentitiesIterator iterator = this.serviceProxy.GetServiceIdentitiesIterator();
                 while (iterator.HasNext)
                 {
@@ -704,8 +704,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         catch (Exception e)
                         {
                             Events.ErrorProcessing(serviceIdentity, e);
+                            processingFailed = true;
                         }
                     }
+                }
+
+                bool hasLocalIdentity = currentCacheIds.Contains(this.edgeDeviceId);
+                if (processingFailed || !hasLocalIdentity)
+                {
+                    Events.IncompleteRefresh(this.edgeDeviceId, hasLocalIdentity, processingFailed);
+                    return false;
                 }
 
                 // Diff and update
@@ -928,6 +936,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 ParentIdentityRestored,
                 GatewayIdentityRestored,
                 GatewayRecoveryRejected,
+                IncompleteRefresh,
             }
 
             public static void Created() =>
@@ -941,6 +950,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             public static void StartingRefreshCycle() =>
                 Log.LogInformation((int)EventIds.StartingCycle, "Starting refresh of device scope identities cache");
+
+            public static void IncompleteRefresh(string edgeDeviceId, bool hasLocalIdentity, bool processingFailed) =>
+                Log.LogWarning((int)EventIds.IncompleteRefresh, $"Skipping cache removals after incomplete device scope refresh. Local Edge device '{edgeDeviceId}' present: {hasLocalIdentity}; identity processing failed: {processingFailed}.");
 
             public static void RetryRefreshCycle(TimeSpan refreshRate) =>
                Log.LogInformation((int)EventIds.RetryCycle, $"Retry refreshing device scope identities cache. Waiting for {refreshRate.TotalSeconds} seconds.");
