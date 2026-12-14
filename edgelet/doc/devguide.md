@@ -17,12 +17,15 @@ Linux packages are built using the `edgelet/build/linux/package.sh` script. Set 
 
 1. `PACKAGE_ARCH`: This is the architecture of the OS on which the resulting packages will be installed. It should be one of `amd64`, `arm32v7` or `aarch64`.
 
+1. `DOCKER_IMAGE`: This is the build container image, matching `PACKAGE_OS`. See `builds/misc/templates/build-packages.yaml` for the images used by CI.
+
 For example:
 
 ```sh
 git clone --recurse-submodules 'https://github.com/Azure/iotedge'
 cd iotedge/
 
+DOCKER_IMAGE='mcr.microsoft.com/mirror/docker/library/debian:bookworm' \
 PACKAGE_OS='debian12' PACKAGE_ARCH='arm32v7' ./edgelet/build/linux/package.sh
 ```
 
