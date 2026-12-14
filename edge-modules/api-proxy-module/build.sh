@@ -1,111 +1,42 @@
 #!/bin/bash
-#https://github.com/Azure/iotedge/blob/main/scripts/linux/cross-platform-rust-build.sh
-###############################################################################
-# This script builds a static binary of the api-proxy-module
-###############################################################################
 
-set -e
+set -euo pipefail
 
-###############################################################################
-# Define Environment Variables
-###############################################################################
-# Get directory of running script
 DIR=$(cd "$(dirname "$0")" && pwd)
-
-SCRIPT_NAME=$(basename "$0")
-BUILD_REPOSITORY_LOCALPATH=${BUILD_REPOSITORY_LOCALPATH:-$DIR/../..}
-PROJECT_ROOT=${BUILD_REPOSITORY_LOCALPATH}
-
+BUILD_REPOSITORY_LOCALPATH=$(realpath "${BUILD_REPOSITORY_LOCALPATH:-$DIR/../..}")
 IMAGE=api-proxy-module:latest
+ARCH=$(uname -m)
 
-###############################################################################
-# Print usage information pertaining to this script and exit
-###############################################################################
-function usage()
+usage()
 {
-    echo "$SCRIPT_NAME [options]"
-    echo ""
-    echo "options"
-    echo " -h,  --help                   Print this help and exit."
-    echo " -i,  --image                  Image name"
-    echo " -t,  --target-arch            Target architecture: amd64|arm32v7|aarch64"
-    exit 1;
+    echo "Usage: $(basename "$0") [-i IMAGE] [-t amd64|arm32v7|aarch64]"
 }
 
-###############################################################################
-# Function to obtain the underlying architecture and check if supported
-###############################################################################
-check_arch()
-{
-    if [[ "$ARCH" == "amd64" ]]; then
-        ARCH="amd64"
-    elif [[ "$ARCH" == "arm32v7" ]]; then
-        ARCH="arm32v7"
-    elif [[ "$ARCH" == "aarch64" ]]; then
-        ARCH="aarch64"
-    else
-        echo "Unsupported architecture"
-        exit 1
-    fi
-}
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -i|--image) IMAGE="$2"; shift 2 ;;
+        -t|--target-arch) ARCH="$2"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 1 ;;
+    esac
+done
 
-###############################################################################
-# Obtain and validate the options supported by this script
-###############################################################################
-process_args()
-{
-    save_next_arg=0
-    for arg in "$@"
-    do
-        if [ $save_next_arg -eq 1 ]; then
-            IMAGE="$arg"
-            save_next_arg=0
-        elif [ $save_next_arg -eq 2 ]; then
-            ARCH="$arg"
-            save_next_arg=0
-        else
-            case "$arg" in
-                "-h" | "--help" ) usage;;
-                "-i" | "--image" ) save_next_arg=1;;
-                "-t" | "--target-arch" ) save_next_arg=2;;
-                * ) usage;;
-            esac
-        fi
-    done
-}
+case "$ARCH" in
+    amd64|x86_64) PLATFORM=linux/amd64; DOCKER_ARCH=amd64 ;;
+    arm32v7|armv7l) PLATFORM=linux/arm/v7; DOCKER_ARCH=arm ;;
+    arm64v8|aarch64) PLATFORM=linux/arm64; DOCKER_ARCH=arm64 ;;
+    *) echo "Unsupported architecture '$ARCH'" >&2; exit 1 ;;
+esac
 
-process_args "$@"
-check_arch
+BUILD_DIR=$(mktemp -d)
+trap 'rm -rf "$BUILD_DIR"' EXIT
 
+"$BUILD_REPOSITORY_LOCALPATH/scripts/linux/buildAPIProxy.sh" \
+    --target-arch "$ARCH" --bin-dir "$BUILD_DIR"
 
-###############################################################################
-# Build
-###############################################################################
-
-echo ${PROJECT_ROOT}
-
-
-
-if [[ "$ARCH" == "amd64" ]]; then
-set +e
-../../scripts/linux/cross-platform-rust-build.sh --os alpine --arch $ARCH --build-path edge-modules/api-proxy-module
-set -e
-
-cp -r ./templates/ ./docker/linux/amd64
-cp -r ./target/x86_64-unknown-linux-musl/release/api-proxy-module ./docker/linux/amd64
-docker build . -t  azureiotedge-api-proxy -f docker/linux/amd64/Dockerfile
-elif [[ "$ARCH" == "arm32v7" ]]; then
-
-docker run --rm -it -v "${PROJECT_ROOT}":/home/rust/src messense/rust-musl-cross:armv7-musleabihf  /bin/bash -c " rm -frv ~/.rustup/toolchains/* &&curl -sSLf https://sh.rustup.rs | sh -s -- -y && rustup target add armv7-unknown-linux-musleabihf && cargo build --target=armv7-unknown-linux-musleabihf --release --manifest-path /home/rust/src/edge-modules/api-proxy-module/Cargo.toml"
-cp -r ./templates/ ./docker/linux/arm32v7
-cp -r ./target/armv7-unknown-linux-musleabihf/release/api-proxy-module ./docker/linux/arm32v7
-docker build . -t  azureiotedge-api-proxy -f docker/linux/arm32v7/Dockerfile
-elif [[ "$ARCH" == "aarch64" ]]; then
-set +e
-../../scripts/linux/cross-platform-rust-build.sh --os alpine --arch $ARCH --build-path edge-modules/api-proxy-module
-set -e
-
-cp -r ./templates/ ./docker/linux/arm64v8
-cp -r ./target/aarch64-unknown-linux-gnu/release/api-proxy-module ./docker/linux/arm64v8
-docker build . -t  azureiotedge-api-proxy -f docker/linux/arm64v8/Dockerfile
-fi
+APP_DIR="$BUILD_DIR/publish/api-proxy-module"
+docker build --platform "$PLATFORM" \
+    --tag "$IMAGE" \
+    --file "$APP_DIR/docker/linux/Dockerfile" \
+    --build-arg "TARGETARCH=$DOCKER_ARCH" \
+    "$APP_DIR"

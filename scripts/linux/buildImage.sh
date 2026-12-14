@@ -44,25 +44,6 @@ check_platforms() {
 }
 
 ###############################################################################
-# Convert from Docker's platform format to our image tag format.
-# Docker's format:
-#   linux/amd64, linux/arm64, or linux/arm/v7
-#   (see Docker's TARGETPLATFORM automatic variable[1])
-# Our format:
-#   linux-amd64,  linux-arm64v8, and linux-arm32v7
-# [1] https://docs.docker.com/engine/reference/builder/#automatic-platform-args-in-the-global-scope
-###############################################################################
-convert_platform() {
-    platform="$1"
-    case "$platform" in
-        'linux/amd64') echo 'linux-amd64' ;;
-        'linux/arm64') echo 'linux-arm64v8' ;;
-        'linux/arm/v7') echo 'linux-arm32v7' ;;
-        *) echo "Unsupported platform '$platform'" && exit 1 ;;
-    esac
-}
-
-###############################################################################
 # Print usage information pertaining to this script and exit
 ###############################################################################
 usage() {
@@ -164,23 +145,7 @@ process_args() {
         print_help_and_exit
     fi
 
-    # The API proxy module has separate Dockerfiles for each supported platform
-    if [[ "$APP" == 'api-proxy-module' ]]; then
-        if [[ "$PLATFORMS" == *'linux/amd64'* && ! -f "$APP_BINARIESDIRECTORY/docker/linux/amd64/Dockerfile" ]]; then
-            echo "No Dockerfile at '$APP_BINARIESDIRECTORY/docker/linux/amd64/Dockerfile'"
-            print_help_and_exit
-        fi
-
-        if [[ "$PLATFORMS" == *'linux/arm64'* && ! -f "$APP_BINARIESDIRECTORY/docker/linux/arm64v8/Dockerfile" ]]; then
-            echo "No Dockerfile at '$APP_BINARIESDIRECTORY/docker/linux/arm64v8/Dockerfile'"
-            print_help_and_exit
-        fi
-
-        if [[ "$PLATFORMS" == *'linux/arm/v7'* && ! -f "$APP_BINARIESDIRECTORY/docker/linux/arm32v7/Dockerfile" ]]; then
-            echo "No Dockerfile at '$APP_BINARIESDIRECTORY/docker/linux/arm32v7/Dockerfile'"
-            print_help_and_exit
-        fi
-    elif [[ ! -f "$APP_BINARIESDIRECTORY/docker/linux/Dockerfile" ]]; then
+    if [[ ! -f "$APP_BINARIESDIRECTORY/docker/linux/Dockerfile" ]]; then
         echo "No Dockerfile at '$APP_BINARIESDIRECTORY/docker/linux/Dockerfile'"
         print_help_and_exit
     fi
@@ -218,69 +183,27 @@ echo "--------------------"
 
 echo "Building and pushing image '$IMAGE'"
 
-if [[ "$APP" == 'api-proxy-module' ]]; then
-    # First, build each platform-specific image from a separate Dockerfile. This will create
-    # intermediate manifest lists, each pointing to:
-    #   1. a platform-specific image
-    #   2. a provenance artifact
-    PLAT_IMAGES=()
-    IFS=',' read -a PLAT_ARR <<< "$PLATFORMS"
-    for PLATFORM in ${PLAT_ARR[@]}
-    do
-        CONVERTED_PLATFORM="$(convert_platform $PLATFORM)"
-        PLAT_IMAGE="$IMAGE-$CONVERTED_PLATFORM"
+# First, build the complete multi-platform image
+docker buildx build \
+    --builder default \
+    --provenance=mode=min,version=v1 \
+    --pull \
+    --no-cache \
+    --platform "$PLATFORMS" \
+    --file "$DOCKERFILE" \
+    --output=type=registry,name=$IMAGE \
+    --build-arg EXE_DIR=. \
+    "$APP_BINARIESDIRECTORY"
 
-        docker buildx build \
-            --builder default \
-            --provenance=mode=min,version=v1 \
-            --pull \
-            --no-cache \
-            --platform "$PLATFORM" \
-            --file "$APP_BINARIESDIRECTORY/docker/${CONVERTED_PLATFORM/-/\/}/Dockerfile" \
-            --output=type=registry,name=$PLAT_IMAGE \
-            --build-arg EXE_DIR=. \
-            $APP_BINARIESDIRECTORY
+# Next, tag each platform-specific image
+source "$SCRIPT_DIR/manifest-tools.sh"
 
-        PLAT_IMAGES+=( $PLAT_IMAGE )
-    done
-
-    # Next, create the multi-platform image from the platform-specific images
-    docker buildx imagetools create --builder default --tag "$IMAGE" "${PLAT_IMAGES[@]}"
-
-    # Finally, tag each platform-specific image. This will untag the intermediate manifest lists,
-    # which are no longer needed.
-    source "$SCRIPT_DIR/manifest-tools.sh"
-
-    PLATFORM_MAP="$(echo "$DEFAULT_PLATFORM_MAP" | jq -c --arg platforms "$PLATFORMS" '
-        map(select(.platform == ($platforms | split(",")[])))
-    ')" \
-    REGISTRY="$DOCKER_REGISTRY" \
-    REPOSITORY="$DOCKER_NAMESPACE/$DOCKER_IMAGENAME" \
-    TAG="$DOCKER_IMAGEVERSION" \
-    copy_manifests
-else
-    # First, build the complete multi-platform image
-    docker buildx build \
-        --builder default \
-        --provenance=mode=min,version=v1 \
-        --pull \
-        --no-cache \
-        --platform "$PLATFORMS" \
-        --file "$DOCKERFILE" \
-        --output=type=registry,name=$IMAGE \
-        --build-arg EXE_DIR=. \
-        "$APP_BINARIESDIRECTORY"
-
-    # Next, tag each platform-specific image
-    source "$SCRIPT_DIR/manifest-tools.sh"
-
-    PLATFORM_MAP="$(echo "$DEFAULT_PLATFORM_MAP" | jq -c --arg platforms "$PLATFORMS" '
-        map(select(.platform == ($platforms | split(",")[])))
-    ')" \
-    REGISTRY="$DOCKER_REGISTRY" \
-    REPOSITORY="$DOCKER_NAMESPACE/$DOCKER_IMAGENAME" \
-    TAG="$DOCKER_IMAGEVERSION" \
-    copy_manifests
-fi
+PLATFORM_MAP="$(echo "$DEFAULT_PLATFORM_MAP" | jq -c --arg platforms "$PLATFORMS" '
+    map(select(.platform == ($platforms | split(",")[])))
+')" \
+REGISTRY="$DOCKER_REGISTRY" \
+REPOSITORY="$DOCKER_NAMESPACE/$DOCKER_IMAGENAME" \
+TAG="$DOCKER_IMAGEVERSION" \
+copy_manifests
 
 echo "Built and pushed image '$IMAGE'"
