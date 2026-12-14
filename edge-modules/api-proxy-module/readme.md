@@ -38,11 +38,18 @@ The *configuration path* is displayed *in blue* below. It is possible to customi
 
 2. Build the module image by running the following command:
 
-    ```cmd
-    ./edge-modules/api-proxy-module/build.sh -t x86_64
+    ```sh
+    ./edge-modules/api-proxy-module/build.sh -t amd64
     ```
 
-    > To build an image for ARM, run the above command on a Linux ARM32 machine and change the -t switch to `armv7l`
+    > Run the build on a Linux x64 machine with Docker. Use `-t arm32v7` or `-t aarch64`
+    > to cross-compile for ARM32 or ARM64. Building the ARM image also requires Docker
+    > support for executing that platform (for example, QEMU registered with binfmt_misc).
+
+    All architectures use the same Dockerfile and base image. The builder uses that image too,
+    installs the repository's Rust toolchain at runtime, and links against Alpine's musl and
+    OpenSSL packages. Cross-compilation uses Clang and a target-architecture APK sysroot; it does
+    not execute ARM binaries.
 
 3. Tag the image as desired and push it to the container registry used for your IoT Edge deployment.
 
