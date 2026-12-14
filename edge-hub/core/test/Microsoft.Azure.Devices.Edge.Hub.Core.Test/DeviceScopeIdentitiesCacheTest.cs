@@ -2199,25 +2199,217 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
         }
 
         [Theory]
-        [InlineData("leaf;gateway;gateway")]
-        [InlineData("leaf;;gateway")]
-        [InlineData("leaf;root;gateway")]
-        [InlineData("leaf;g1;g2;g3;g4;g5")]
-        [InlineData("leaf;g1;g2;g3;g4;g5;root")]
-        [InlineData("g1/m1;g1;g2;g3;g4;g5")]
-        [InlineData("g1/m1;g1;g2;g3;g4;g5;root")]
-        [InlineData("leaf;gateway/module")]
-        [InlineData("leaf/module/invalid;gateway")]
-        public async Task NestedRecoveryRejectsMalformedHintsWithoutLookupsAsync(string authChain)
+        [InlineData("leaf;gateway;gateway", false)]
+        [InlineData("leaf;;gateway", false)]
+        [InlineData("leaf;root;gateway", false)]
+        [InlineData("leaf;g1;g2;g3;g4;g5", false)]
+        [InlineData("leaf;g1;g2;g3;g4;g5;root", false)]
+        [InlineData("g1/m1;g1;g2;g3;g4;g5", false)]
+        [InlineData("g1/m1;g1;g2;g3;g4;g5;root", false)]
+        [InlineData("leaf;gateway/module", false)]
+        [InlineData("leaf/module/invalid;gateway", false)]
+        [InlineData("/m1;gateway", false)]
+        [InlineData("gateway/;gateway", false)]
+        [InlineData("gateway/ ;gateway", false)]
+        [InlineData("gateway/m1;gateway", true)]
+        public async Task NestedRecoveryRejectsMalformedHintsWithoutLookupsAsync(string authChain, bool targetIsEdgeDevice)
         {
             var (cache, proxy, _) = await CreateRecoveryCacheAsync(Array.Empty<ServiceIdentity>());
             IList<string> initialIds = await cache.GetAllIds();
 
-            await cache.RefreshMissingAuthChainAsync(authChain);
+            await cache.RefreshMissingAuthChainAsync(authChain, targetIsEdgeDevice);
 
             Assert.Equal(initialIds, await cache.GetAllIds());
             proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
             proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task NestedRecoveryValidatesEdgeTargetAndNotifiesSubscribersAsync(bool matchesParent)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", matchesParent ? "root-scope" : "other-scope");
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root });
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.Some(gateway));
+            var notifications = new List<IList<string>>();
+            cache.ServiceIdentitiesUpdated += (_, ids) => notifications.Add(ids);
+
+            await cache.RefreshMissingAuthChainAsync("gateway;root", true);
+            await cache.RefreshMissingAuthChainAsync("gateway;root", true);
+
+            Assert.Equal(matchesParent ? Option.Some(gateway) : Option.None<ServiceIdentity>(), await cache.GetServiceIdentity("gateway"));
+            Assert.Equal(matchesParent ? Option.Some("gateway;root") : Option.None<string>(), await cache.GetAuthChain("gateway"));
+            Assert.Equal(matchesParent, (await store.Get("gateway")).HasValue);
+            Assert.Equal(2, notifications.Count);
+            Assert.All(notifications, ids => Assert.Equal(matchesParent, ids.Contains("gateway")));
+            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity("root", "root"), Times.Never);
+        }
+
+        [Fact]
+        public async Task NestedRecoveryWaitsForInitialScopeAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope");
+            var scopeRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scopeResponse = new TaskCompletionSource<IEnumerable<ServiceIdentity>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var iterator = new Mock<IServiceIdentitiesIterator>(MockBehavior.Strict);
+            iterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            iterator.Setup(i => i.GetNext()).Callback(() => scopeRequested.SetResult(true)).Returns(scopeResponse.Task);
+            var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
+            proxy.Setup(p => p.GetServiceIdentitiesIterator()).Returns(iterator.Object);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.Some(gateway));
+            var cache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("root"), proxy.Object, GetEntityStore("cache"), TimeSpan.FromHours(1), TimeSpan.FromMinutes(2));
+            try
+            {
+                await scopeRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                await cache.RefreshMissingAuthChainAsync("gateway;root", true);
+
+                Assert.Empty(await cache.GetAllIds());
+                proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            }
+            finally
+            {
+                scopeResponse.TrySetResult(new[] { root });
+                await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+            }
+
+            await cache.RefreshMissingAuthChainAsync("gateway;root", true);
+
+            Assert.Equal("gateway;root", (await cache.GetAuthChain("gateway")).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task NestedRecoveryPreservesCacheAfterHierarchyFailureAsync(bool subscribe)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity leaf = CreateRecoveryIdentity("leaf", "gateway-scope", false);
+            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope");
+            var tree = new ServiceIdentityTree("root");
+            var hierarchy = CreateRecoveryHierarchy(tree);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root, leaf }, hierarchy: hierarchy.Object);
+            bool failNextRead = true;
+            hierarchy.Setup(h => h.Get("gateway")).Returns(() =>
+            {
+                if (failNextRead)
+                {
+                    failNextRead = false;
+                    return Task.FromException<Option<ServiceIdentity>>(new InvalidOperationException("Hierarchy is temporarily unavailable"));
+                }
+
+                return tree.Get("gateway");
+            });
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.Some(gateway));
+            var notifications = new List<IList<string>>();
+            if (subscribe)
+            {
+                cache.ServiceIdentitiesUpdated += (_, ids) => notifications.Add(ids);
+            }
+
+            await cache.RefreshMissingAuthChainAsync("leaf;gateway");
+
+            Assert.Equal(leaf, (await cache.GetServiceIdentity("leaf")).OrDefault());
+            Assert.True((await store.Get("leaf")).HasValue);
+            Assert.False((await cache.GetAuthChain("leaf")).HasValue);
+            Assert.Equal(subscribe ? 1 : 0, notifications.Count);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+
+            await cache.RefreshMissingAuthChainAsync("leaf;gateway");
+
+            Assert.Equal("leaf;gateway;root", (await cache.GetAuthChain("leaf")).OrDefault());
+            Assert.Equal(subscribe ? 2 : 0, notifications.Count);
+            Assert.All(notifications, ids => Assert.Contains("leaf", ids));
+            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+        }
+
+        [Fact]
+        public async Task NestedRecoveryPropagatesFatalFailureAndCompletesCleanupAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root });
+            var failure = new OutOfMemoryException("Simulated fatal gateway lookup failure");
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ThrowsAsync(failure);
+            var notifications = new List<IList<string>>();
+            cache.ServiceIdentitiesUpdated += (_, ids) => notifications.Add(ids);
+
+            var thrown = await Assert.ThrowsAsync<OutOfMemoryException>(() => cache.RefreshMissingAuthChainAsync("gateway;root", true));
+            await cache.RefreshMissingAuthChainAsync("gateway;root", true).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Same(failure, thrown);
+            Assert.Equal(root, (await cache.GetServiceIdentity("root")).OrDefault());
+            Assert.False((await cache.GetServiceIdentity("gateway")).HasValue);
+            Assert.False((await store.Get("gateway")).HasValue);
+            Assert.Equal(2, notifications.Count);
+            Assert.All(notifications, ids => Assert.Equal(new[] { "root" }, ids));
+            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+        }
+
+        [Fact]
+        public async Task NestedRecoveryReusesGatewayCachedBeforeRecoveryStartsAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope");
+            var tree = new ServiceIdentityTree("root");
+            var hierarchy = CreateRecoveryHierarchy(tree);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root }, hierarchy: hierarchy.Object);
+            var missingGatewayObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumeRecovery = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hierarchy.Setup(h => h.Contains("gateway")).Returns(async () =>
+            {
+                bool present = await tree.Contains("gateway");
+                if (!present)
+                {
+                    missingGatewayObserved.TrySetResult(true);
+                    await resumeRecovery.Task;
+                }
+
+                return present;
+            });
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.Some(gateway));
+
+            Task recovery = cache.RefreshMissingAuthChainAsync("gateway;root", true);
+            try
+            {
+                await missingGatewayObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await cache.RefreshServiceIdentity("gateway");
+            }
+            finally
+            {
+                resumeRecovery.TrySetResult(true);
+                await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
+            Assert.Equal(gateway, (await cache.GetServiceIdentity("gateway")).OrDefault());
+            Assert.True((await store.Get("gateway")).HasValue);
+            Assert.Equal("gateway;root", (await cache.GetAuthChain("gateway")).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+        }
+
+        [Fact]
+        public async Task NestedRecoveryAtCapacityPreservesActiveCooldownsAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root });
+            proxy.Setup(p => p.GetServiceIdentity(It.IsAny<string>(), "root")).ReturnsAsync(Option.None<ServiceIdentity>());
+            for (int i = 0; i < 1000; ++i)
+            {
+                await cache.RefreshMissingAuthChainAsync($"gateway-{i};root", true);
+            }
+
+            await cache.RefreshMissingAuthChainAsync("overflow;root", true);
+            await cache.RefreshMissingAuthChainAsync("gateway-0;root", true);
+
+            Assert.Equal(root, (await cache.GetServiceIdentity("root")).OrDefault());
+            Assert.False((await cache.GetServiceIdentity("overflow")).HasValue);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), "root"), Times.Exactly(1000));
+            proxy.Verify(p => p.GetServiceIdentity("gateway-0", "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity("overflow", "root"), Times.Never);
         }
 
         [Theory]
@@ -2487,7 +2679,20 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
         static ServiceIdentity CreateRecoveryIdentity(string id, string parentScope = null, bool edge = true, ServiceIdentityStatus status = ServiceIdentityStatus.Enabled) =>
             new ServiceIdentity(id, null, edge ? id + "-scope" : null, parentScope == null ? Array.Empty<string>() : new[] { parentScope }, "1", edge ? new[] { Constants.IotEdgeIdentityCapability } : Array.Empty<string>(), new ServiceAuthentication(new SymmetricKeyAuthentication(GetKey(), GetKey())), status);
 
-        static async Task<(DeviceScopeIdentitiesCache Cache, Mock<IServiceProxy> Proxy, IEntityStore<string, string> Store)> CreateRecoveryCacheAsync(IEnumerable<ServiceIdentity> initial, TimeSpan? cooldown = null)
+        static Mock<IServiceIdentityHierarchy> CreateRecoveryHierarchy(ServiceIdentityTree tree)
+        {
+            var hierarchy = new Mock<IServiceIdentityHierarchy>(MockBehavior.Strict);
+            hierarchy.Setup(h => h.GetActorDeviceId()).Returns(tree.GetActorDeviceId());
+            hierarchy.Setup(h => h.AddOrUpdate(It.IsAny<ServiceIdentity>())).Returns((ServiceIdentity identity) => tree.AddOrUpdate(identity));
+            hierarchy.Setup(h => h.Remove(It.IsAny<string>())).Returns((string id) => tree.Remove(id));
+            hierarchy.Setup(h => h.Get(It.IsAny<string>())).Returns((string id) => tree.Get(id));
+            hierarchy.Setup(h => h.Contains(It.IsAny<string>())).Returns((string id) => tree.Contains(id));
+            hierarchy.Setup(h => h.GetAllIds()).Returns(() => tree.GetAllIds());
+            hierarchy.Setup(h => h.GetAuthChain(It.IsAny<string>())).Returns((string id) => tree.GetAuthChain(id));
+            return hierarchy;
+        }
+
+        static async Task<(DeviceScopeIdentitiesCache Cache, Mock<IServiceProxy> Proxy, IEntityStore<string, string> Store)> CreateRecoveryCacheAsync(IEnumerable<ServiceIdentity> initial, TimeSpan? cooldown = null, IServiceIdentityHierarchy hierarchy = null)
         {
             var iterator = new Mock<IServiceIdentitiesIterator>();
             iterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
@@ -2495,7 +2700,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
             proxy.Setup(p => p.GetServiceIdentitiesIterator()).Returns(iterator.Object);
             var store = await GetPopulatedEntityStore("nested-recovery");
-            DeviceScopeIdentitiesCache cache = await DeviceScopeIdentitiesCache.Create(new ServiceIdentityTree("root"), proxy.Object, store, TimeSpan.FromHours(1), cooldown ?? TimeSpan.FromMinutes(2));
+            DeviceScopeIdentitiesCache cache = await DeviceScopeIdentitiesCache.Create(hierarchy ?? new ServiceIdentityTree("root"), proxy.Object, store, TimeSpan.FromHours(1), cooldown ?? TimeSpan.FromMinutes(2));
             await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
             return (cache, proxy, store);
         }

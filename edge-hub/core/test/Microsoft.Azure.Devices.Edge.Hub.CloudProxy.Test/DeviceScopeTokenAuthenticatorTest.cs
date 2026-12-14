@@ -358,11 +358,19 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             var actorModule = new ServiceIdentity("gateway", Constants.EdgeHubModuleId, null, Enumerable.Empty<string>(), "5", Enumerable.Empty<string>(), authentication, ServiceIdentityStatus.Enabled);
             var tree = new ServiceIdentityTree("root");
             var iterator = new Mock<IServiceIdentitiesIterator>();
-            iterator.Setup(i => i.HasNext).Returns(false);
+            iterator.SetupSequence(i => i.HasNext).Returns(true).Returns(false);
+            iterator.Setup(i => i.GetNext()).ReturnsAsync(new[] { root });
             var proxy = new Mock<IServiceProxy>(MockBehavior.Strict);
             proxy.Setup(p => p.GetServiceIdentitiesIterator()).Returns(iterator.Object);
             var requests = new List<string>();
-            foreach ((ServiceIdentity identity, string parent) in new[] { (root, "root"), (gateway, "root"), (nested, "gateway"), (leaf, "nested") })
+            proxy.SetupSequence(p => p.GetServiceIdentity("root", "root"))
+                .ReturnsAsync(Option.None<ServiceIdentity>())
+                .Returns(() =>
+                {
+                    requests.Add(root.Id);
+                    return Task.FromResult(Option.Some(root));
+                });
+            foreach ((ServiceIdentity identity, string parent) in new[] { (gateway, "root"), (nested, "gateway"), (leaf, "nested") })
             {
                 proxy.Setup(p => p.GetServiceIdentity(identity.Id, parent)).Returns(async () =>
                 {
@@ -377,6 +385,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             var store = Mock.Of<IKeyValueStore<string, string>>();
             DeviceScopeIdentitiesCache cache = await DeviceScopeIdentitiesCache.Create(tree, proxy.Object, store, TimeSpan.FromHours(1), TimeSpan.FromMinutes(2));
             await cache.WaitForCacheRefresh(TimeSpan.FromSeconds(10));
+            await cache.RefreshServiceIdentity(root.Id);
+            Assert.False((await cache.GetServiceIdentity(root.Id)).HasValue);
             var underlying = new Mock<IAuthenticator>(MockBehavior.Strict);
             underlying.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(false);
             var authenticator = new DeviceScopeTokenAuthenticator(cache, "testiothub.azure-devices.net", "root", underlying.Object, true, true, true);
@@ -389,8 +399,28 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             Assert.Equal("leaf;nested;gateway;root", (await cache.GetAuthChain("leaf")).OrDefault());
             Assert.True(await authenticator.AuthenticateAsync(credentials));
             Assert.Equal(4, requests.Count);
+            proxy.Verify(p => p.GetServiceIdentity("root", "root"), Times.Exactly(2));
             proxy.Verify(p => p.GetServiceIdentity("gateway", Constants.EdgeHubModuleId, "root"), Times.Once);
             proxy.Verify(p => p.GetServiceIdentitiesIterator(), Times.Once);
+            underlying.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task AuthenticateTest_Nested_WithoutScopeCacheAsync(bool underlyingAccepts)
+        {
+            string key = GetKey();
+            var actor = Mock.Of<IModuleIdentity>(i => i.Id == "gateway/$edgeHub" && i.DeviceId == "gateway" && i.ModuleId == Constants.EdgeHubModuleId);
+            string token = GetDeviceToken("testiothub.azure-devices.net", "gateway", Constants.EdgeHubModuleId, key);
+            var credentials = Mock.Of<ITokenCredentials>(c => c.Identity == actor && c.Token == token && c.AuthChain == Option.Some("leaf;gateway"));
+            var underlying = new Mock<IAuthenticator>(MockBehavior.Strict);
+            underlying.Setup(a => a.AuthenticateAsync(credentials)).ReturnsAsync(underlyingAccepts);
+            var authenticator = new DeviceScopeTokenAuthenticator(new NullDeviceScopeIdentitiesCache(), "testiothub.azure-devices.net", "root", underlying.Object, true, true, true);
+
+            Assert.Equal(underlyingAccepts, await authenticator.AuthenticateAsync(credentials));
+
+            underlying.Verify(a => a.AuthenticateAsync(credentials), Times.Once);
             underlying.VerifyNoOtherCalls();
         }
 
