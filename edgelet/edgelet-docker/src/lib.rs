@@ -16,6 +16,7 @@
 mod error;
 mod image_prune_data;
 mod module;
+mod resume;
 mod runtime;
 
 pub use error::Error;

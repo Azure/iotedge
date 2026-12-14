@@ -25,6 +25,7 @@ use http_common::Connector;
 
 use crate::error::Error;
 use crate::module::{runtime_state, DockerModule, MODULE_TYPE as DOCKER_MODULE_TYPE};
+use crate::resume::{valid_container_id, ResumeState};
 use crate::{ImagePruneData, MakeModuleRuntime};
 
 type Deserializer = &'static mut serde_json::Deserializer<serde_json::de::IoRead<std::io::Empty>>;
@@ -42,6 +43,7 @@ pub struct DockerModuleRuntime<C> {
     allow_elevated_docker_permissions: bool,
     additional_info: BTreeMap<String, String>,
     image_use_data: ImagePruneData,
+    resume: Option<Arc<Mutex<ResumeState>>>,
 }
 
 fn merge_env(cur_env: Option<&[String]>, new_env: &BTreeMap<String, String>) -> Vec<String> {
@@ -185,9 +187,159 @@ impl MakeModuleRuntime for DockerModuleRuntime<Connector> {
             allow_elevated_docker_permissions: settings.allow_elevated_docker_permissions(),
             additional_info: settings.additional_info().clone(),
             image_use_data,
+            resume: None,
         };
 
         Ok(runtime)
+    }
+}
+
+impl<C> DockerModuleRuntime<C>
+where
+    C: Clone + hyper::client::connect::Connect + Send + Sync + 'static,
+{
+    pub fn enable_resume(&mut self, directory: &std::path::Path, identity: String) {
+        match ResumeState::open(directory, identity) {
+            Ok(state) => self.resume = Some(Arc::new(Mutex::new(state))),
+            Err(err) => log::warn!("IoT Edge resume: {err:#}; using normal startup"),
+        }
+    }
+
+    pub async fn resume_modules(&self, agent: &str) {
+        let Some(resume) = &self.resume else {
+            return;
+        };
+        let state = resume.lock().await;
+        for (name, id) in state.ordered_modules(agent) {
+            match self.inspect_managed_container(name).await {
+                Ok((current_name, current_id)) if current_name == name && current_id == id => {
+                    if let Err(err) = self.start_container(name, id).await {
+                        log::warn!("IoT Edge resume: could not start module {name}: {err:#}");
+                    } else {
+                        log::info!("IoT Edge resume: started module {name} ({id})");
+                    }
+                }
+                Ok(_) => log::warn!(
+                    "IoT Edge resume: skipping stale entry for module {name}: ID or name changed"
+                ),
+                Err(err) => {
+                    log::warn!("IoT Edge resume: skipping entry for module {name}: {err:#}")
+                }
+            }
+        }
+    }
+
+    async fn inspect_managed_container(&self, target: &str) -> anyhow::Result<(String, String)> {
+        let container = self
+            .client
+            .container_inspect(target, false)
+            .await
+            .context(Error::Docker)?;
+        let owned = container
+            .config()
+            .and_then(|config| config.labels())
+            .and_then(|labels| labels.get(OWNER_LABEL_KEY))
+            .is_some_and(|owner| owner == OWNER_LABEL_VALUE);
+        anyhow::ensure!(owned, "container is not an IoT Edge module");
+        let name = container
+            .name()
+            .map(|name| name.trim_start_matches('/'))
+            .filter(|name| !name.is_empty())
+            .context("Docker did not return a container name")?;
+        let id = container
+            .id()
+            .filter(|id| valid_container_id(id))
+            .context("Docker did not return a full container ID")?;
+        Ok((name.to_owned(), id.to_owned()))
+    }
+
+    async fn lock_resume(&self) -> Option<tokio::sync::MutexGuard<'_, ResumeState>> {
+        match &self.resume {
+            Some(resume) => Some(resume.lock().await),
+            None => None,
+        }
+    }
+
+    /// Restart an existing module for internal maintenance without changing resume eligibility.
+    pub async fn start_internal(&self, name: &str) -> anyhow::Result<()> {
+        let _resume = self.lock_resume().await;
+        self.start_container(name, name).await
+    }
+
+    async fn start_container(&self, name: &str, target: &str) -> anyhow::Result<()> {
+        log::info!("Starting module {}...", name);
+        ensure_not_empty(name).with_context(|| {
+            Error::RuntimeOperation(RuntimeOperation::StartModule(name.to_owned()))
+        })?;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        self.create_socket_channel
+            .send(ModuleAction::Start(name.to_string(), sender))
+            .map_err(|_| {
+                log::error!(
+                    "Could not notify workload manager, start of module: {}",
+                    name
+                );
+                Error::RuntimeOperation(RuntimeOperation::StartModule(name.to_string()))
+            })?;
+
+        receiver.await.map_err(|_| {
+            log::error!(
+                "Could not wait on workload manager response, start of module: {}",
+                name
+            );
+            Error::RuntimeOperation(RuntimeOperation::StartModule(name.to_owned()))
+        })?;
+
+        self.client
+            .container_start(target, "")
+            .await
+            .context(Error::Docker)
+            .map_err(|e| {
+                log::warn!("{:?}", e);
+                e
+            })
+            .with_context(|| {
+                Error::RuntimeOperation(RuntimeOperation::StartModule(name.to_owned()))
+            })
+    }
+
+    async fn stop_container(
+        &self,
+        name: &str,
+        target: &str,
+        wait_before_kill: Option<Duration>,
+    ) -> anyhow::Result<()> {
+        log::info!("Stopping module {}...", name);
+        ensure_not_empty(name).with_context(|| {
+            Error::RuntimeOperation(RuntimeOperation::StopModule(name.to_owned()))
+        })?;
+
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let wait_timeout = wait_before_kill.map(|s| match s.as_secs() {
+            s if s > i32::max_value() as u64 => i32::max_value(),
+            s => s as i32,
+        });
+
+        self.create_socket_channel
+            .send(ModuleAction::Stop(name.to_string()))
+            .map_err(|_| {
+                log::error!(
+                    "Could not notify workload manager, stop of module: {}",
+                    name
+                );
+                Error::RuntimeOperation(RuntimeOperation::GetModule(name.to_string()))
+            })?;
+
+        self.client
+            .container_stop(target, wait_timeout)
+            .await
+            .context(Error::Docker)
+            .map_err(|e| {
+                log::warn!("{:?}", e);
+                e
+            })
+            .with_context(|| Error::RuntimeOperation(RuntimeOperation::StopModule(name.to_owned())))
     }
 }
 
@@ -344,6 +496,7 @@ where
             .with_env(merged_env)
             .with_labels(labels);
 
+        let mut resume = self.lock_resume().await;
         // Here we don't add the container to the iot edge docker network as the edge-agent is expected to do that.
         // It contains the logic to add a container to the iot edge network only if a network is not already specified.
         self.client
@@ -357,6 +510,17 @@ where
             .with_context(|| {
                 Error::RuntimeOperation(RuntimeOperation::CreateModule(module.name().to_string()))
             })?;
+
+        if let Some(state) = &mut resume {
+            // Docker create never replaces an existing container. After a successful create,
+            // an older ID for this name is stale even if persisting the invalidation fails.
+            if let Err(err) = state.invalidate(module.name()) {
+                log::warn!(
+                    "IoT Edge resume: could not invalidate replaced module {}: {err:#}",
+                    module.name()
+                );
+            }
+        }
 
         // Now, get the image id of the image associated with the module we started
         let module_with_details = self.get(module.name()).await?;
@@ -433,69 +597,28 @@ where
     }
 
     async fn start(&self, id: &str) -> anyhow::Result<()> {
-        log::info!("Starting module {}...", id);
-
-        ensure_not_empty(id).with_context(|| {
-            Error::RuntimeOperation(RuntimeOperation::StartModule(id.to_owned()))
-        })?;
-
-        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
-
-        self.create_socket_channel
-            .send(ModuleAction::Start(id.to_string(), sender))
-            .map_err(|_| {
-                log::error!("Could not notify workload manager, start of module: {}", id);
-                Error::RuntimeOperation(RuntimeOperation::StartModule(id.to_string()))
-            })?;
-
-        receiver.await.map_err(|_| {
-            log::error!(
-                "Could not wait on workload manager response, start of module: {}",
-                id
-            );
-            Error::RuntimeOperation(RuntimeOperation::StartModule(id.to_owned()))
-        })?;
-
-        self.client
-            .container_start(id, "")
-            .await
-            .context(Error::Docker)
-            .map_err(|e| {
-                log::warn!("{:?}", e);
-                e
-            })
-            .with_context(|| Error::RuntimeOperation(RuntimeOperation::StartModule(id.to_owned())))
+        if let Some(mut state) = self.lock_resume().await {
+            let (name, target) = self.inspect_managed_container(id).await?;
+            self.start_container(&name, &target).await?;
+            if let Err(err) = state.record(name, target) {
+                log::warn!("IoT Edge resume: could not record started module {id}: {err:#}");
+            }
+            Ok(())
+        } else {
+            self.start_container(id, id).await
+        }
     }
 
     async fn stop(&self, id: &str, wait_before_kill: Option<Duration>) -> anyhow::Result<()> {
-        log::info!("Stopping module {}...", id);
-
-        ensure_not_empty(id).with_context(|| {
-            Error::RuntimeOperation(RuntimeOperation::StopModule(id.to_owned()))
-        })?;
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let wait_timeout = wait_before_kill.map(|s| match s.as_secs() {
-            s if s > i32::max_value() as u64 => i32::max_value(),
-            s => s as i32,
-        });
-
-        self.create_socket_channel
-            .send(ModuleAction::Stop(id.to_string()))
-            .map_err(|_| {
-                log::error!("Could not notify workload manager, stop of module: {}", id);
-                Error::RuntimeOperation(RuntimeOperation::GetModule(id.to_string()))
-            })?;
-
-        self.client
-            .container_stop(id, wait_timeout)
-            .await
-            .context(Error::Docker)
-            .map_err(|e| {
-                log::warn!("{:?}", e);
-                e
-            })
-            .with_context(|| Error::RuntimeOperation(RuntimeOperation::StopModule(id.to_owned())))
+        if let Some(mut state) = self.lock_resume().await {
+            let (name, target) = self.inspect_managed_container(id).await?;
+            state
+                .invalidate(&name)
+                .context("could not invalidate resume entry before stop")?;
+            self.stop_container(&name, &target, wait_before_kill).await
+        } else {
+            self.stop_container(id, id, wait_before_kill).await
+        }
     }
 
     async fn restart(&self, id: &str) -> anyhow::Result<()> {
@@ -504,8 +627,20 @@ where
             Error::RuntimeOperation(RuntimeOperation::RestartModule(id.to_owned()))
         })?;
 
+        let mut resume = self.lock_resume().await;
+        let container = if let Some(state) = &mut resume {
+            let (name, target) = self.inspect_managed_container(id).await?;
+            state
+                .invalidate(&name)
+                .context("could not invalidate resume entry before restart")?;
+            Some((name, target))
+        } else {
+            None
+        };
+
+        let target = container.as_ref().map_or(id, |(_, target)| target.as_str());
         self.client
-            .container_restart(id, None)
+            .container_restart(target, None)
             .await
             .context(Error::Docker)
             .map_err(|e| {
@@ -514,12 +649,31 @@ where
             })
             .with_context(|| {
                 Error::RuntimeOperation(RuntimeOperation::RestartModule(id.to_owned()))
-            })
+            })?;
+        if let (Some(state), Some((name, target))) = (&mut resume, container) {
+            if let Err(err) = state.record(name, target) {
+                log::warn!("IoT Edge resume: could not record restarted module {id}: {err:#}");
+            }
+        }
+        Ok(())
     }
 
     async fn remove(&self, id: &str) -> anyhow::Result<()> {
+        let mut resume = self.lock_resume().await;
+        let container = if let Some(state) = &mut resume {
+            let (name, target) = self.inspect_managed_container(id).await?;
+            state
+                .invalidate(&name)
+                .context("could not invalidate resume entry before removal")?;
+            Some((name, target))
+        } else {
+            None
+        };
+        let target = container.as_ref().map_or(id, |(_, target)| target.as_str());
+        let id = container.as_ref().map_or(id, |(name, _)| name.as_str());
+
         // get the image id of the image associated with the module we want to delete
-        let module_with_details = self.get(id).await?;
+        let module_with_details = self.get(target).await?;
         let image_id = module_with_details
             .0
             .config()
@@ -534,7 +688,7 @@ where
 
         self.client
             .container_delete(
-                id, /* remove volumes */ false, /* force */ true,
+                target, /* remove volumes */ false, /* force */ true,
                 /* remove link */ false,
             )
             .await
@@ -788,21 +942,29 @@ where
             remove.push(ModuleRuntime::remove(self, module.name()));
         }
 
+        let mut failed = false;
         for result in futures::future::join_all(remove).await {
             if let Err(err) = result {
+                failed = true;
                 log::warn!("Failed to remove module: {:?}", err);
             }
         }
 
+        // On reprovisioning, do not hand old containers to the watchdog if cleanup failed.
+        anyhow::ensure!(
+            !failed || self.resume.is_none(),
+            "failed to remove all modules for the previous provisioning identity"
+        );
         Ok(())
     }
 
     async fn stop_all(&self, wait_before_kill: Option<Duration>) -> anyhow::Result<()> {
+        let _resume = self.lock_resume().await;
         let modules = self.list().await?;
         let mut stop = vec![];
 
         for module in &modules {
-            stop.push(self.stop(module.name(), wait_before_kill));
+            stop.push(self.stop_container(module.name(), module.name(), wait_before_kill));
         }
 
         for result in futures::future::join_all(stop).await {
@@ -956,6 +1118,152 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    fn resume_test_response(path: &str) -> hyper::Response<hyper::Body> {
+        let response = |status, body: serde_json::Value| {
+            hyper::Response::builder()
+                .status(status)
+                .header(hyper::header::CONTENT_TYPE, "application/json")
+                .body(hyper::Body::from(body.to_string()))
+                .unwrap()
+        };
+        if path == "/containers/json" {
+            return response(
+                200,
+                serde_json::json!([{
+                    "Id": "a".repeat(64), "Names": ["/sensor"], "Image": "test",
+                    "ImageID": "image-id", "Command": "", "Created": 0, "Ports": [],
+                    "Labels": {}, "State": "running", "Status": "", "Mounts": [],
+                    "HostConfig": {"NetworkMode": "test"}, "NetworkSettings": {"Networks": {}},
+                }]),
+            );
+        }
+        let (_, target_and_operation) = path.split_once("/containers/").unwrap();
+        let (target, operation) = target_and_operation.split_once('/').unwrap();
+        if operation == "json" {
+            let id = match target {
+                "sensor" => "a",
+                "edgeAgent" => "b",
+                "failed" => "c",
+                "stale" => "d",
+                _ => panic!("unexpected inspection: {target}"),
+            };
+            response(
+                200,
+                serde_json::json!({
+                    "Name": format!("/{target}"), "Id": id.repeat(64),
+                    "Config": { "Labels": { (OWNER_LABEL_KEY): OWNER_LABEL_VALUE } },
+                }),
+            )
+        } else if operation == "start" && target == "c".repeat(64) {
+            response(500, serde_json::json!({"message": "start failed"}))
+        } else {
+            assert!(matches!(operation, "start" | "stop"));
+            hyper::Response::builder()
+                .status(204)
+                .body(hyper::Body::empty())
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_uses_only_exact_existing_ids_and_starts_agent_last() {
+        use hyper::service::{make_service_fn, service_fn};
+        use std::convert::Infallible;
+
+        let dir = crate::resume::tests::TestDir::new();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = requests.clone();
+        let server =
+            hyper::Server::bind(&([127, 0, 0, 1], 0).into()).serve(make_service_fn(move |_| {
+                let observed = observed.clone();
+                async move {
+                    Ok::<_, Infallible>(service_fn(move |request: hyper::Request<_>| {
+                        let path = request.uri().path();
+                        observed.lock().unwrap().push(path.to_owned());
+                        std::future::ready(Ok::<_, Infallible>(resume_test_response(path)))
+                    }))
+                }
+            }));
+        let base_path = format!("http://{}", server.local_addr());
+        let server_task = tokio::spawn(server);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let workload_task = tokio::spawn(async move {
+            while let Some(action) = receiver.recv().await {
+                if let ModuleAction::Start(name, ack) = action {
+                    assert!(matches!(name.as_str(), "sensor" | "edgeAgent" | "failed"));
+                    ack.send(()).unwrap();
+                }
+            }
+        });
+        let mut runtime = DockerModuleRuntime {
+            client: DockerApiClient::new(hyper::client::HttpConnector::new()).with_configuration(
+                Configuration {
+                    base_path,
+                    ..Configuration::default()
+                },
+            ),
+            system_resources: Arc::new(Mutex::new(System::new())),
+            create_socket_channel: sender,
+            allow_elevated_docker_permissions: false,
+            additional_info: BTreeMap::new(),
+            image_use_data: ImagePruneData::new(&dir.0, Default::default()).unwrap(),
+            resume: None,
+        };
+
+        runtime.enable_resume(&dir.0, "device".to_owned());
+        runtime.start("sensor").await.unwrap();
+        assert!(runtime.start("failed").await.is_err());
+        let sensor_id = "a".repeat(64);
+        assert_eq!(
+            dir.open("device").ordered_modules("edgeAgent"),
+            [("sensor", sensor_id.as_str())]
+        );
+        runtime.stop_all(None).await.unwrap();
+        assert_eq!(
+            dir.open("device").ordered_modules("edgeAgent"),
+            [("sensor", sensor_id.as_str())]
+        );
+
+        let mut state = dir.open("device");
+        state
+            .record("edgeAgent".to_owned(), "b".repeat(64))
+            .unwrap();
+        state.record("failed".to_owned(), "c".repeat(64)).unwrap();
+        state.record("stale".to_owned(), "e".repeat(64)).unwrap();
+        runtime.enable_resume(&dir.0, "device".to_owned());
+        requests.lock().unwrap().clear();
+        runtime.resume_modules("edgeAgent").await;
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/containers/failed/json".to_owned(),
+                format!("/containers/{}/start", "c".repeat(64)),
+                "/containers/sensor/json".to_owned(),
+                format!("/containers/{sensor_id}/start"),
+                "/containers/stale/json".to_owned(),
+                "/containers/edgeAgent/json".to_owned(),
+                format!("/containers/{}/start", "b".repeat(64)),
+            ],
+        );
+
+        let barrier = dir.0.join(".resume.json.tmp");
+        std::fs::create_dir(&barrier).unwrap();
+        requests.lock().unwrap().clear();
+        assert!(runtime.stop("sensor", None).await.is_err());
+        assert_eq!(*requests.lock().unwrap(), ["/containers/sensor/json"]);
+        std::fs::remove_dir(barrier).unwrap();
+        runtime.stop("sensor", None).await.unwrap();
+        assert!(!dir
+            .open("device")
+            .ordered_modules("edgeAgent")
+            .iter()
+            .any(|(name, _)| *name == "sensor"));
+
+        drop(runtime);
+        workload_task.await.unwrap();
+        server_task.abort();
+    }
 
     #[test]
     fn parse_top_response_returns_pid_array() {

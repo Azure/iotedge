@@ -43,6 +43,10 @@
 #
 # allow_elevated_docker_permissions = false
 
+# BMA v3 can opt in to resuming existing modules. In a separate fragment under
+# /etc/aziot/edged/config.d/, set resume_dir = "/data/iotedge/resume" to an
+# existing daemon-owned directory on persistent storage.
+
 # ==============================================================================
 # Module identity cache preference
 # ==============================================================================

@@ -138,7 +138,7 @@ pub(crate) async fn reprovision(
     identity_client.reprovision().await
 }
 
-fn device_digest(device: &aziot_identity_common::AzureIoTSpec) -> String {
+pub(crate) fn device_digest(device: &aziot_identity_common::AzureIoTSpec) -> String {
     let json = serde_json::json!({
         "device_id": device.device_id.0,
         "gateway_host_name": device.gateway_host,

@@ -99,13 +99,17 @@ async fn run() -> Result<(), EdgedError> {
     let image_use_data = ImagePruneData::new(&gc_dir, gc_settings.clone())
         .map_err(|err| EdgedError::from_err("Failed to set up image garbage collection", err))?;
 
-    let runtime = edgelet_docker::DockerModuleRuntime::make_runtime(
+    let mut runtime = edgelet_docker::DockerModuleRuntime::make_runtime(
         &settings,
         create_socket_channel_snd.clone(),
         image_use_data.clone(),
     )
     .await
     .map_err(|err| EdgedError::from_err("Failed to initialize module runtime", err))?;
+
+    if let Some(directory) = &settings.resume_dir {
+        runtime.enable_resume(directory, provision::device_digest(&device_info));
+    }
 
     let (watchdog_tx, watchdog_rx) =
         tokio::sync::mpsc::unbounded_channel::<edgelet_core::WatchdogAction>();
@@ -164,6 +168,8 @@ async fn run() -> Result<(), EdgedError> {
 
     // Set signal handlers for SIGTERM and SIGINT.
     set_signal_handlers(watchdog_tx);
+
+    runtime.resume_modules(settings.agent().name()).await;
 
     let shutdown_reason: WatchdogAction;
 

@@ -12,6 +12,9 @@ pub struct Settings {
     pub base: crate::base::Settings<config::DockerConfig>,
 
     pub moby_runtime: runtime::MobyRuntime,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_dir: Option<std::path::PathBuf>,
 }
 
 pub const CONFIG_FILE_DEFAULT: &str = "/etc/aziot/edged/config.toml";

@@ -166,7 +166,7 @@ async fn restart_modules(
         let module_name = module.name();
 
         if module_name != agent_name {
-            if let Err(err) = runtime.start(module_name).await {
+            if let Err(err) = runtime.start_internal(module_name).await {
                 log::warn!("Edge CA renewal failed to restart {}: {}", module_name, err);
             } else {
                 log::info!("Edge CA renewal restarted {}", module_name);
@@ -174,7 +174,7 @@ async fn restart_modules(
         }
     }
 
-    if let Err(err) = runtime.start(agent_name).await {
+    if let Err(err) = runtime.start_internal(agent_name).await {
         log::warn!("Edge CA renewal failed to restart {}: {}", agent_name, err);
     } else {
         log::info!("Edge CA renewal restarted {}", agent_name);
