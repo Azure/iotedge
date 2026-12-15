@@ -1912,19 +1912,93 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Exactly(2));
         }
 
-        [Fact]
-        public async Task NestedRecoveryReattachesCachedModuleWithoutRefreshingItAsync()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task NestedRecoveryReattachesCachedModuleWithoutRefreshingItAsync(bool edgeOwner)
         {
             ServiceIdentity root = CreateRecoveryIdentity("root");
-            ServiceIdentity gateway = CreateRecoveryIdentity("gateway", "root-scope");
-            var module = new ServiceIdentity("gateway", "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), gateway.Authentication, ServiceIdentityStatus.Enabled);
+            ServiceIdentity owner = CreateRecoveryIdentity("owner", "root-scope", edgeOwner);
+            var module = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root, module });
+            proxy.Setup(p => p.GetServiceIdentity(owner.Id, "root")).ReturnsAsync(Option.Some(owner));
+
+            Assert.False((await cache.GetAuthChain(module.Id)).HasValue);
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner");
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner");
+
+            Assert.Equal("owner/m1;owner;root", (await cache.GetAuthChain(module.Id)).OrDefault());
+            Assert.Equal(owner, JsonConvert.DeserializeObject<DeviceScopeIdentitiesCache.StoredServiceIdentity>((await store.Get(owner.Id)).OrDefault()).ServiceIdentity.OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity(owner.Id, "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task NestedRecoveryRepairsOwnerDuringCachedModuleCooldownAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity owner = CreateRecoveryIdentity("owner", "root-scope", false);
+            var module = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root, owner });
+            proxy.Setup(p => p.GetServiceIdentity(owner.Id, "m1", "root")).ReturnsAsync((Option.Some(module), Option.Some(owner)));
+            proxy.SetupSequence(p => p.GetServiceIdentity(owner.Id, "root"))
+                .ReturnsAsync(Option.None<ServiceIdentity>())
+                .ReturnsAsync(Option.Some(owner));
+            await cache.RefreshServiceIdentityOnBehalfOf(module.Id, "root");
+            await cache.RefreshServiceIdentityOnBehalfOf(owner.Id, "root");
+            Assert.False((await cache.GetAuthChain(module.Id)).HasValue);
+
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner");
+
+            Assert.Equal("owner/m1;owner;root", (await cache.GetAuthChain(module.Id)).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity(owner.Id, "m1", "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity(owner.Id, "root"), Times.Exactly(2));
+        }
+
+        [Theory]
+        [InlineData("disabled")]
+        [InlineData("wrong-scope")]
+        [InlineData("wrong-id")]
+        [InlineData("module")]
+        public async Task NestedModuleOwnerRecoveryRejectsInvalidIdentityAsync(string failure)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity owner = CreateRecoveryIdentity(
+                failure == "wrong-id" ? "other" : "owner",
+                failure == "wrong-scope" ? "other-scope" : "root-scope",
+                false,
+                failure == "disabled" ? ServiceIdentityStatus.Disabled : ServiceIdentityStatus.Enabled);
+            var module = new ServiceIdentity("owner", "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root, module });
+            proxy.Setup(p => p.GetServiceIdentity("owner", "root")).ReturnsAsync(Option.Some(failure == "module" ? module : owner));
+
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner");
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner");
+
+            Assert.False((await cache.GetServiceIdentity("owner")).HasValue);
+            Assert.False((await store.Get("owner")).HasValue);
+            Assert.False((await cache.GetServiceIdentity("other")).HasValue);
+            Assert.False((await cache.GetAuthChain(module.Id)).HasValue);
+            Assert.Equal(module, (await cache.GetServiceIdentity(module.Id)).OrDefault());
+            proxy.Verify(p => p.GetServiceIdentity("owner", "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task NestedModuleRecoveryRejectsNonEdgeIntermediateAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity intermediate = CreateRecoveryIdentity("intermediate", "root-scope", false);
+            var module = new ServiceIdentity("owner", "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), root.Authentication, ServiceIdentityStatus.Enabled);
             var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root, module });
-            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.Some(gateway));
+            proxy.Setup(p => p.GetServiceIdentity(intermediate.Id, "root")).ReturnsAsync(Option.Some(intermediate));
 
-            await cache.RefreshMissingAuthChainAsync("gateway/m1;gateway");
+            await cache.RefreshMissingAuthChainAsync("owner/m1;owner;intermediate");
 
-            Assert.Equal("gateway/m1;gateway;root", (await cache.GetAuthChain(module.Id)).OrDefault());
-            proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+            Assert.False((await cache.GetServiceIdentity(intermediate.Id)).HasValue);
+            Assert.False((await cache.GetAuthChain(module.Id)).HasValue);
+            proxy.Verify(p => p.GetServiceIdentity(intermediate.Id, "root"), Times.Once);
+            proxy.Verify(p => p.GetServiceIdentity("owner", It.IsAny<string>()), Times.Never);
             proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
         }
 
@@ -1945,11 +2019,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Never);
         }
 
-        [Fact]
-        public async Task NestedModuleRecoveryFetchesOwnerOnlyWhenOmittedAsync()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task NestedModuleRecoveryFetchesOwnerOnlyWhenOmittedAsync(bool edgeOwner)
         {
             ServiceIdentity root = CreateRecoveryIdentity("root");
-            ServiceIdentity owner = CreateRecoveryIdentity("gateway", "root-scope");
+            ServiceIdentity owner = CreateRecoveryIdentity("gateway", "root-scope", edgeOwner);
             var module = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
             var (cache, proxy, _) = await CreateRecoveryCacheAsync(new[] { root });
             proxy.Setup(p => p.GetServiceIdentity(owner.Id, "m1", "root")).ReturnsAsync((Option.Some(module), Option.None<ServiceIdentity>()));
@@ -2111,6 +2187,106 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Assert.False((await cache.GetAuthChain("leaf")).HasValue);
             Assert.Equal(remove ? Option.None<ServiceIdentity>() : Option.Some(disabled), await cache.GetServiceIdentity("gateway"));
             Assert.Equal(!remove, (await store.Get("gateway")).HasValue);
+        }
+
+        [Fact]
+        public async Task StaleModuleCleanupPreservesNewOwnerRecoveryAsync()
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity owner = CreateRecoveryIdentity("gateway", "root-scope");
+            var firstModule = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var secondModule = new ServiceIdentity(owner.Id, "m2", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root });
+            var firstRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstResponse = new TaskCompletionSource<(Option<ServiceIdentity>, Option<ServiceIdentity>)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondResponse = new TaskCompletionSource<(Option<ServiceIdentity>, Option<ServiceIdentity>)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "m1", "root")).Callback(() => firstRequested.SetResult(true)).Returns(firstResponse.Task);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "m2", "root")).Callback(() => secondRequested.SetResult(true)).Returns(secondResponse.Task);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "root")).ReturnsAsync(Option.None<ServiceIdentity>());
+
+            Task firstRefresh = cache.RefreshServiceIdentityOnBehalfOf(firstModule.Id, "root");
+            Task secondRefresh = Task.CompletedTask;
+            try
+            {
+                await firstRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await cache.RefreshServiceIdentityOnBehalfOf(owner.Id, "root");
+                secondRefresh = cache.RefreshServiceIdentityOnBehalfOf(secondModule.Id, "root");
+                await secondRequested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                firstResponse.SetResult((Option.Some(firstModule), Option.Some(owner)));
+                await firstRefresh.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False((await cache.GetServiceIdentity(owner.Id)).HasValue);
+                Assert.False((await store.Get(owner.Id)).HasValue);
+
+                secondResponse.SetResult((Option.Some(secondModule), Option.Some(owner)));
+                await secondRefresh.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(owner, (await cache.GetServiceIdentity(owner.Id)).OrDefault());
+                Assert.True((await store.Get(owner.Id)).HasValue);
+                Assert.Equal("gateway/m1;gateway;root", (await cache.GetAuthChain(firstModule.Id)).OrDefault());
+                Assert.Equal("gateway/m2;gateway;root", (await cache.GetAuthChain(secondModule.Id)).OrDefault());
+                proxy.Verify(p => p.GetServiceIdentity("gateway", "root"), Times.Once);
+            }
+            finally
+            {
+                firstResponse.TrySetResult((Option.None<ServiceIdentity>(), Option.None<ServiceIdentity>()));
+                secondResponse.TrySetResult((Option.None<ServiceIdentity>(), Option.None<ServiceIdentity>()));
+                await Task.WhenAll(firstRefresh, secondRefresh).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ConcurrentModuleLookupsShareOwnerRecoveryAsync(bool failedLookupCompletesFirst)
+        {
+            ServiceIdentity root = CreateRecoveryIdentity("root");
+            ServiceIdentity owner = CreateRecoveryIdentity("gateway", "root-scope");
+            var module = new ServiceIdentity(owner.Id, "m1", null, Enumerable.Empty<string>(), "1", Enumerable.Empty<string>(), owner.Authentication, ServiceIdentityStatus.Enabled);
+            var (cache, proxy, store) = await CreateRecoveryCacheAsync(new[] { root });
+            var firstRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var successfulResponse = new TaskCompletionSource<(Option<ServiceIdentity>, Option<ServiceIdentity>)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failedResponse = new TaskCompletionSource<(Option<ServiceIdentity>, Option<ServiceIdentity>)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "m1", "root")).Callback(() => firstRequested.SetResult(true)).Returns(successfulResponse.Task);
+            proxy.Setup(p => p.GetServiceIdentity("gateway", "m2", "root")).Callback(() => secondRequested.SetResult(true)).Returns(failedResponse.Task);
+
+            Task successfulRefresh = cache.RefreshServiceIdentityOnBehalfOf(module.Id, "root");
+            Task failedRefresh = cache.RefreshServiceIdentityOnBehalfOf("gateway/m2", "root");
+            try
+            {
+                await Task.WhenAll(firstRequested.Task, secondRequested.Task).WaitAsync(TimeSpan.FromSeconds(10));
+                if (!failedLookupCompletesFirst)
+                {
+                    successfulResponse.SetResult((Option.Some(module), Option.Some(owner)));
+                    await successfulRefresh.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+
+                failedResponse.SetException(new TimeoutException("Competing module lookup timed out"));
+                await failedRefresh.WaitAsync(TimeSpan.FromSeconds(10));
+                if (failedLookupCompletesFirst)
+                {
+                    successfulResponse.SetResult((Option.Some(module), Option.Some(owner)));
+                }
+
+                await successfulRefresh.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(owner, (await cache.GetServiceIdentity(owner.Id)).OrDefault());
+                Assert.Equal(owner, JsonConvert.DeserializeObject<DeviceScopeIdentitiesCache.StoredServiceIdentity>((await store.Get(owner.Id)).OrDefault()).ServiceIdentity.OrDefault());
+                Assert.Equal(module, (await cache.GetServiceIdentity(module.Id)).OrDefault());
+                Assert.Equal("gateway/m1;gateway;root", (await cache.GetAuthChain(module.Id)).OrDefault());
+                Assert.False((await cache.GetServiceIdentity("gateway/m2")).HasValue);
+                proxy.Verify(p => p.GetServiceIdentity(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+                proxy.Verify(p => p.GetServiceIdentity("gateway", "m1", "root"), Times.Once);
+                proxy.Verify(p => p.GetServiceIdentity("gateway", "m2", "root"), Times.Once);
+            }
+            finally
+            {
+                successfulResponse.TrySetResult((Option.None<ServiceIdentity>(), Option.None<ServiceIdentity>()));
+                failedResponse.TrySetResult((Option.None<ServiceIdentity>(), Option.None<ServiceIdentity>()));
+                await Task.WhenAll(successfulRefresh, failedRefresh).WaitAsync(TimeSpan.FromSeconds(10));
+            }
         }
 
         [Fact]

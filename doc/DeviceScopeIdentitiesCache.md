@@ -12,10 +12,16 @@ lookup or a refresh interval change. Existing parents are left to device and bul
 refreshes to update.
 
 A missing parent is not inferred: if the response omits it and it is not already
-cached, the module can still lack an authentication chain. A later bulk refresh
-can still remove identities omitted from its response. Parent insertion is
-conditional: it cannot replace a cached parent or undo a parent update or removal
-that occurs while the module lookup is in flight.
+cached, the module can still lack an authentication chain. Missing-chain recovery
+can look up an explicitly identified owner separately, as described below. A later
+bulk refresh can still remove identities omitted from its response.
+
+Overlapping module lookups for the same missing owner share recovery state, not
+the module requests themselves. One failed lookup does not invalidate another
+lookup's valid owner response. Parent insertion remains conditional: it cannot
+replace a cached parent or undo a parent update or removal that occurs while
+the module lookup is in flight. Cleanup from an older lookup cannot discard
+newer recovery state.
 
 ## Local gateway recovery after individual identity lookups
 
@@ -45,8 +51,9 @@ No gateway recovery lookup is made when the identity lookup fails or returns no
 identity, the identity is disabled or is the local gateway itself, the gateway
 is already cached, or the identity already has an authentication chain. After
 successful recovery, other identities reuse the cached gateway. There is no
-background retry loop: a later successful identity refresh can retry after the shared
-cooldown, or recover a gateway that was subsequently removed from the cache.
+background retry loop: a later successful identity refresh can retry after the
+shared cooldown, including when a previously recovered gateway has been removed
+from the cache.
 The existing lookup behavior for unknown or out-of-scope targets is unchanged.
 These counts refer to logical lookups; existing transport retries still apply.
 
@@ -78,25 +85,34 @@ chain is missing. No HTTP API or environment variable is added.
 
 Gateway IDs, enabled status, Edge capability, scope relationships, and the
 resulting cached chains are checked before proceeding. Malformed, cyclic, or
-over-depth hints are rejected. Scope IDs alone are not used to invent missing
-device IDs or trusted relationships.
+over-depth hints are rejected; hints are limited to six IDs including the local
+Edge device. Scope IDs alone are not used to invent missing device IDs or trusted
+relationships.
 
-Ancestor recovery fetches only missing identities. Restoring a gateway reconnects its cached
-descendants without refreshing them, including targets still in their normal
-refresh cooldown. When a missing module's response can supply its owner, no
-separate owner lookup is made; an omitted Edge owner can instead be looked up
-using its explicit device ID. If the target's chain is still unusable after
-ancestor repair, its normal identity refresh remains subject to the existing
-cooldown. Cached gateways, including disabled ones, are not
-replaced by recovery, and delayed recovery responses cannot undo newer updates
-or removals.
+Ancestor recovery fetches only missing identities. Restoring a gateway reconnects
+its cached descendants without refreshing them, including targets still in their
+normal refresh cooldown.
 
-Concurrent ancestor recovery shares a lookup per gateway, with a cooldown per
-gateway/parent pair after success, empty results, rejection, or failure.
+For a module, the chain can explicitly identify its owner immediately after the
+module ID, for example `leaf/m1;leaf;gateway`. That owner may be an Edge or
+non-Edge device; intermediate gateways must still be Edge devices. A separate
+owner lookup requires the expected device ID, enabled status, and a parent scope
+matching the validated gateway. A cached module can regain its chain through an owner-only
+lookup without another module request, even during the module's refresh cooldown.
+When the module is missing, its lookup's bundled owner is reused; if that response
+omits the owner, a separate owner lookup can recover it.
+
+If the target's chain is still unusable after ancestor repair, its normal identity
+refresh remains subject to the existing cooldown. Cached owners and gateways,
+including disabled ones, are not replaced by recovery, and delayed recovery
+responses cannot undo newer updates or removals.
+
+Device recovery serializes lookups per device and reuses cached successes, with
+a cooldown per device/parent pair after success, empty results, rejection, or failure.
 Cooldown tracking is bounded to 1000 pairs; new pairs are deferred until an
-entry expires when that limit is reached. The local-gateway fallback shares this
-mechanism for the local gateway. Ordinary target-identity refreshes retain their
-existing retry behavior.
+entry expires when that limit is reached. Module-owner recovery and the
+local-gateway fallback use this same mechanism. Ordinary target-identity refreshes
+retain their existing retry behavior.
 
 A nested leaf that eventually proves out of scope can still require ancestor
 lookups first. Successful ancestors are then reused, rather than fetched for
