@@ -42,7 +42,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
                 return false;
             }
 
-            IClientCredentials clientCredentials = this.clientCredentialsProvider.GetWithX509Cert(identity.deviceId, identity.moduleId, string.Empty, this.CertificateIdentity.Certificate, this.chainCertificates, modelId, authChain);
+            if (!AuthChainHelpers.TryValidateTargetAuthChain(id, authChain, out Option<string> _))
+            {
+                Events.AuthenticationFailed(id);
+                return false;
+            }
+
+            // X.509 authentication proves the target certificate directly, never via delegated actor keys.
+            IClientCredentials clientCredentials = this.clientCredentialsProvider.GetWithX509Cert(identity.deviceId, identity.moduleId, string.Empty, this.CertificateIdentity.Certificate, this.chainCertificates, modelId, Option.None<string>());
 
             bool result = await this.authenticator.AuthenticateAsync(clientCredentials);
             if (!result)

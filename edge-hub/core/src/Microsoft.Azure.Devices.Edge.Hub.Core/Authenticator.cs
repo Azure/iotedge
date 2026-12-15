@@ -62,7 +62,21 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 try
                 {
-                    await this.credentialsCache.Add(clientCredentials);
+                    // Reauthentication may succeed via expiry-only checks (e.g. CloudTokenAuthenticator.ReauthenticateAsync)
+                    // without verifying the token signature; never promote unverified provenance during reauthentication.
+                    IClientCredentials credentialsToCache = !reAuthenticating
+                        && clientCredentials is TokenCredentials tokenCredentials
+                        && !tokenCredentials.HasVerifiedProvenance
+                        ? new TokenCredentials(
+                            tokenCredentials.Identity,
+                            tokenCredentials.Token,
+                            tokenCredentials.ProductInfo,
+                            tokenCredentials.ModelId,
+                            tokenCredentials.AuthChain,
+                            tokenCredentials.IsUpdatable,
+                            true)
+                        : clientCredentials;
+                    await this.credentialsCache.Add(credentialsToCache);
                 }
                 catch (Exception ex)
                 {

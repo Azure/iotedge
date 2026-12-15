@@ -123,5 +123,115 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             return false;
         }
+
+        public static bool TryParseAuthChain(string authChain, out string[] authChainIds)
+        {
+            authChainIds = Array.Empty<string>();
+
+            if (string.IsNullOrWhiteSpace(authChain))
+            {
+                return false;
+            }
+
+            string[] parts = authChain.Split(';');
+            if (parts.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                if (string.IsNullOrWhiteSpace(part) || !string.Equals(part, part.Trim(), StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (i == 0)
+                {
+                    string[] targetParts = part.Split('/');
+                    if (targetParts.Length > 2 || targetParts.Any(p => string.IsNullOrWhiteSpace(p) || !string.Equals(p, p.Trim(), StringComparison.Ordinal)))
+                    {
+                        return false;
+                    }
+                }
+                else if (part.Contains('/'))
+                {
+                    // Ancestor entries in an auth-chain are always Edge device IDs.
+                    return false;
+                }
+            }
+
+            authChainIds = parts;
+            return true;
+        }
+
+        public static bool IsSelfEdgeHubAuthChain(string targetId, string[] authChainIds) =>
+            !string.IsNullOrWhiteSpace(targetId)
+            && authChainIds != null
+            && authChainIds.Length == 2
+            && string.Equals(authChainIds[0], targetId, StringComparison.Ordinal)
+            && string.Equals(targetId, $"{authChainIds[1]}/{Constants.EdgeHubModuleId}", StringComparison.Ordinal);
+
+        public static bool TryValidateTargetAuthChain(string expectedTargetId, Option<string> authChain, out Option<string> actorDeviceId)
+        {
+            actorDeviceId = Option.None<string>();
+
+            if (string.IsNullOrWhiteSpace(expectedTargetId))
+            {
+                return false;
+            }
+
+            if (!authChain.HasValue)
+            {
+                return true;
+            }
+
+            if (!TryParseAuthChain(authChain.OrDefault(), out string[] authChainIds))
+            {
+                return false;
+            }
+
+            if (!string.Equals(authChainIds[0], expectedTargetId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            // A matching singleton or canonical self-$edgeHub chain represents direct proof, not delegation.
+            if (authChainIds.Length == 1 || IsSelfEdgeHubAuthChain(expectedTargetId, authChainIds))
+            {
+                return true;
+            }
+
+            actorDeviceId = Option.Some(authChainIds[authChainIds.Length - 1]);
+            return true;
+        }
+
+        public static bool ValidateDelegatedAuthChain(string actorDeviceId, string targetId, string authoritativeAuthChain)
+        {
+            if (string.IsNullOrWhiteSpace(actorDeviceId)
+                || string.IsNullOrWhiteSpace(targetId)
+                || !TryParseAuthChain(authoritativeAuthChain, out string[] authChainIds))
+            {
+                return false;
+            }
+
+            // Delegated protocol access requires strict ancestry beyond the target entry itself,
+            // so a gateway's $edgeHub module cannot claim delegated authority for its bare host device.
+            if (authChainIds.Length < 2 || !string.Equals(authChainIds[0], targetId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            for (int i = 1; i < authChainIds.Length; i++)
+            {
+                if (string.Equals(authChainIds[i], actorDeviceId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

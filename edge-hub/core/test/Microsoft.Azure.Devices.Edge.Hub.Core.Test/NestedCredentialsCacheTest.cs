@@ -3,6 +3,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
 {
     using System.Threading.Tasks;
     using Microsoft.Azure.Devices.Edge.Hub.Core.Identity;
+    using Microsoft.Azure.Devices.Edge.Storage;
     using Microsoft.Azure.Devices.Edge.Util;
     using Microsoft.Azure.Devices.Edge.Util.Test.Common;
     using Moq;
@@ -135,6 +136,82 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Assert.Equal(creds2.AuthChain, receivedToken2.AuthChain);
             Assert.Equal(creds2.ProductInfo, receivedToken2.ProductInfo);
             Assert.Equal(creds2.ModelId, receivedToken2.ModelId);
+        }
+
+        [Fact]
+        public async Task SwitchingToDirectOrNewActorDetachesFormerActorAndPersistsRenewalsTest()
+        {
+            var storeProvider = new StoreProvider(new InMemoryDbStoreProvider());
+            var encryptedStore = new EncryptedStore<string, string>(
+                storeProvider.GetEntityStore<string, string>("tokenCredentials"),
+                new NullEncryptionProvider());
+            var persistedCache = new PersistedTokenCredentialsCache(encryptedStore);
+            var nestedCache = new NestedCredentialsCache(persistedCache);
+
+            var leaf1 = new DeviceIdentity("hub.azure-devices.net", "leaf1");
+            var leaf2 = new DeviceIdentity("hub.azure-devices.net", "leaf2");
+            var actor1 = new ModuleIdentity("hub.azure-devices.net", "edge1", Constants.EdgeHubModuleId);
+
+            await nestedCache.Add(new TokenCredentials(actor1, "actor1-token-v1", string.Empty, Option.None<string>(), Option.Some("leaf1;edge1"), true));
+            await nestedCache.Add(new TokenCredentials(actor1, "actor1-token-v1", string.Empty, Option.None<string>(), Option.Some("leaf2;edge1"), true));
+
+            // leaf1 switches to direct credentials; former actor1 must be detached from leaf1
+            await nestedCache.Add(new TokenCredentials(leaf1, "leaf1-direct-token", string.Empty, Option.None<string>(), Option.None<string>(), true));
+
+            // actor1 renews its token: must update leaf2 (including persisted store) and MUST NOT overwrite leaf1
+            await nestedCache.Add(new TokenCredentials(actor1, "actor1-token-v2", string.Empty, Option.None<string>(), Option.None<string>(), true));
+
+            var cachedLeaf1 = (await nestedCache.Get(leaf1)).OrDefault() as ITokenCredentials;
+            Assert.Equal("leaf1", cachedLeaf1.Identity.Id);
+            Assert.Equal("leaf1-direct-token", cachedLeaf1.Token);
+            Assert.False(cachedLeaf1.AuthChain.HasValue);
+
+            var persistedLeaf2 = (await persistedCache.Get(leaf2)).OrDefault() as ITokenCredentials;
+            Assert.NotNull(persistedLeaf2);
+            Assert.Equal("edge1/$edgeHub", persistedLeaf2.Identity.Id);
+            Assert.Equal("actor1-token-v2", persistedLeaf2.Token);
+        }
+
+        [Fact]
+        public async Task HttpSingletonPreservesProtocolCredentialsWhileMqttReconnectReplacesAmqpAndDetachesActorTest()
+        {
+            var storeProvider = new StoreProvider(new InMemoryDbStoreProvider());
+            var encryptedStore = new EncryptedStore<string, string>(
+                storeProvider.GetEntityStore<string, string>("tokenCredentials"),
+                new NullEncryptionProvider());
+            var persistedCache = new PersistedTokenCredentialsCache(encryptedStore);
+            var nestedCache = new NestedCredentialsCache(persistedCache);
+
+            var leaf1 = new DeviceIdentity("hub.azure-devices.net", "leaf1");
+            var actor1 = new ModuleIdentity("hub.azure-devices.net", "edge1", Constants.EdgeHubModuleId);
+
+            await nestedCache.Add(new TokenCredentials(actor1, "amqp-actor-token", string.Empty, Option.None<string>(), Option.None<string>(), true));
+            await nestedCache.Add(new TokenCredentials(actor1, "amqp-actor-token", string.Empty, Option.None<string>(), Option.Some("leaf1;edge1"), true));
+
+            // HTTP first-hop singleton (AuthChain = "edge1") must not overwrite edge1/$edgeHub or propagate over leaf1
+            await nestedCache.Add(new TokenCredentials(actor1, "http-singleton-token", string.Empty, Option.None<string>(), Option.Some("edge1"), false));
+
+            var actorCached = (await nestedCache.Get(actor1)).OrDefault() as ITokenCredentials;
+            Assert.NotNull(actorCached);
+            Assert.Equal("amqp-actor-token", actorCached.Token);
+            Assert.True(actorCached.IsUpdatable);
+
+            var leafCached = (await nestedCache.Get(leaf1)).OrDefault() as ITokenCredentials;
+            Assert.NotNull(leafCached);
+            Assert.Equal("amqp-actor-token", leafCached.Token);
+            Assert.True(leafCached.IsUpdatable);
+
+            // Legitimate direct MQTT reconnect (IsUpdatable == false) must replace the previous AMQP delegated
+            // credential for leaf1 and detach former actor1 so later actor1 renewals do not overwrite leaf1.
+            await nestedCache.Add(new TokenCredentials(leaf1, "mqtt-direct-token", string.Empty, Option.None<string>(), Option.None<string>(), false));
+            await nestedCache.Add(new TokenCredentials(actor1, "amqp-actor-token-v2", string.Empty, Option.None<string>(), Option.None<string>(), true));
+
+            var leafAfterMqtt = (await nestedCache.Get(leaf1)).OrDefault() as ITokenCredentials;
+            Assert.NotNull(leafAfterMqtt);
+            Assert.Equal("leaf1", leafAfterMqtt.Identity.Id);
+            Assert.Equal("mqtt-direct-token", leafAfterMqtt.Token);
+            Assert.False(leafAfterMqtt.IsUpdatable);
+            Assert.False(leafAfterMqtt.AuthChain.HasValue);
         }
     }
 }
