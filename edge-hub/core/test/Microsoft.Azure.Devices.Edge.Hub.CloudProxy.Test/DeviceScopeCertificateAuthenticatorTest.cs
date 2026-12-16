@@ -295,6 +295,40 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             Assert.False(await authenticator.AuthenticateAsync(clientCredentials));
         }
 
+        [Theory]
+        [InlineData("device1, OU=\"site, CN=device2, floor\"")]
+        [InlineData("device1, O=\"site, CN=device2, floor\"")]
+        public async Task AuthenticateAsyncWithDeviceCAX509BindsActualCommonName(string subjectName)
+        {
+            var notBefore = DateTime.Now.AddDays(-1);
+            var notAfter = DateTime.Now.AddDays(1);
+            using (X509Certificate2 caCert = TestCertificateHelper.GenerateSelfSignedCert("TestCA", notBefore, notAfter, true))
+            using (X509Certificate2 clientCert = TestCertificateHelper.GenerateCertificate(subjectName, notBefore, notAfter, caCert, false, null, null))
+            {
+                IList<X509Certificate2> chain = new List<X509Certificate2>() { caCert };
+                var cache = new Mock<IDeviceScopeIdentitiesCache>();
+                var authenticator = new DeviceScopeCertificateAuthenticator(cache.Object, UnderlyingAuthenticator, chain, true, true);
+
+                foreach (string deviceId in new[] { "device2", "device1" })
+                {
+                    var serviceIdentity = new ServiceIdentity(
+                        deviceId,
+                        "1234",
+                        Array.Empty<string>(),
+                        new ServiceAuthentication(ServiceAuthenticationType.CertificateAuthority),
+                        ServiceIdentityStatus.Enabled);
+                    cache.Setup(c => c.GetServiceIdentity(deviceId)).ReturnsAsync(Option.Some(serviceIdentity));
+                    cache.Setup(c => c.GetAuthChain(deviceId)).ReturnsAsync(Option.Some(deviceId));
+                    var credentials = Mock.Of<ICertificateCredentials>(
+                        c => c.Identity == Mock.Of<IDeviceIdentity>(i => i.DeviceId == deviceId && i.Id == deviceId)
+                            && c.AuthenticationType == AuthenticationType.X509Cert
+                            && c.ClientCertificate == clientCert && c.ClientCertificateChain == chain);
+
+                    Assert.Equal(deviceId == "device1", await authenticator.AuthenticateAsync(credentials));
+                }
+            }
+        }
+
         [Fact]
         public async Task AuthenticateAsyncWithDeviceCAX509ExpiredCertInScopeCacheFails()
         {

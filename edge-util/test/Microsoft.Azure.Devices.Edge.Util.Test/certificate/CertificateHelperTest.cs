@@ -3,8 +3,10 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
 {
     using System;
     using System.Collections.Generic;
+    using System.Formats.Asn1;
     using System.IO;
     using System.Linq;
+    using System.Security.Cryptography;
     using System.Security.Cryptography.X509Certificates;
     using System.Text;
     using Microsoft.Azure.Devices.Edge.Util.Edged;
@@ -16,6 +18,94 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
     [Unit]
     public class CertificateHelperTest
     {
+        [Theory]
+        [InlineData("CN=device1", "device1", true)]
+        [InlineData("CN=device1", "Device1", false)]
+        [InlineData("CN=device1, OU=\"site, CN=device2, floor\"", "device2", false)]
+        [InlineData("CN=device1, OU=\"site, CN=device2, floor\"", "device1", true)]
+        [InlineData("CN=device1, O=\"site, CN=device2, floor\"", "device2", false)]
+        [InlineData("CN=device1, O=\"site, CN=device2, floor\"", "device1", true)]
+        [InlineData("CN=\"device,1=main\", O=site", "device,1=main", true)]
+        [InlineData("CN=\"device=1\"", "device", false)]
+        [InlineData("O=device1", "device1", false)]
+        [InlineData("O=\"site, CN=device1, floor\"", "device1", false)]
+        [InlineData("CN=device1, CN=device2", "device1", false)]
+        [InlineData("CN=device1, CN=device2", "device2", false)]
+        [InlineData("CN=device1, CN=device1", "device1", false)]
+        [InlineData("CN=device1 + OU=site", "device1", true)]
+        [InlineData("CN=device1, O=site + OU=floor", "device1", true)]
+        [InlineData("CN=device1 + CN=device2", "device2", false)]
+        public void ValidateCommonNameUsesOnlyUnambiguousSubjectAttribute(string subject, string commonName, bool expected)
+        {
+            using (ECDsa key = ECDsa.Create())
+            {
+                var request = new CertificateRequest(new X500DistinguishedName(subject), key, HashAlgorithmName.SHA256);
+                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                {
+                    Assert.Equal(expected, CertificateHelper.ValidateCommonName(certificate, commonName));
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData(UniversalTagNumber.UTF8String, "device1", true)]
+        [InlineData(UniversalTagNumber.PrintableString, "device1", true)]
+        [InlineData(UniversalTagNumber.T61String, "device1", true)]
+        [InlineData(UniversalTagNumber.BMPString, "device1", true)]
+        [InlineData(UniversalTagNumber.UTF8String, "", false)]
+        [InlineData(UniversalTagNumber.OctetString, "device1", false)]
+        public void ValidateCommonNameDecodesSubjectValue(UniversalTagNumber encoding, string commonName, bool expected)
+        {
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
+            using (writer.PushSetOf())
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("2.5.4.3");
+                if (encoding == UniversalTagNumber.OctetString)
+                {
+                    writer.WriteOctetString(Encoding.UTF8.GetBytes(commonName));
+                }
+                else
+                {
+                    writer.WriteCharacterString(encoding, commonName);
+                }
+            }
+
+            using (ECDsa key = ECDsa.Create())
+            {
+                var request = new CertificateRequest(new X500DistinguishedName(writer.Encode()), key, HashAlgorithmName.SHA256);
+                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                {
+                    Assert.Equal(expected, CertificateHelper.ValidateCommonName(certificate, commonName));
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData(new byte[] { 0x0C, 0x01, 0xFF })]
+        [InlineData(new byte[] { 0x80, 0x01, 0x31 })]
+        public void ValidateCommonNameRejectsMalformedSubjectValue(byte[] encodedValue)
+        {
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
+            using (writer.PushSetOf())
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("2.5.4.3");
+                writer.WriteEncodedValue(encodedValue);
+            }
+
+            using (ECDsa key = ECDsa.Create())
+            {
+                var request = new CertificateRequest(new X500DistinguishedName(writer.Encode()), key, HashAlgorithmName.SHA256);
+                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                {
+                    Assert.False(CertificateHelper.ValidateCommonName(certificate, "device1"));
+                }
+            }
+        }
+
         [Fact]
         public void GetThumbprintNullCertThrows()
         {
