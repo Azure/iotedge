@@ -20,7 +20,7 @@ use iotedge::{
 
 #[tokio::main]
 async fn main() {
-    if let Err(ref error) = run().await {
+    if let Err(ref error) = Box::pin(run()).await {
         let mut chain = error.chain();
 
         eprintln!("{}", chain.next().unwrap());
@@ -601,15 +601,17 @@ async fn run() -> anyhow::Result<()> {
                 OutputLocation::File(location.clone())
             };
 
-            SupportBundleCommand::new(
-                options,
-                include_ms_only,
-                verbose,
-                iothub_hostname,
-                output_location,
-                runtime()?,
+            Box::pin(
+                SupportBundleCommand::new(
+                    options,
+                    include_ms_only,
+                    verbose,
+                    iothub_hostname,
+                    output_location,
+                    runtime()?,
+                )
+                .execute(),
             )
-            .execute()
             .await
         }
         ("version", _) => {

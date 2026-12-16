@@ -137,6 +137,7 @@ impl crate::RuntimeSettings for Settings {
 }
 
 #[cfg(test)]
+#[allow(clippy::assert_is_empty)]
 mod tests {
     use std::time::Duration;
 
@@ -292,7 +293,7 @@ mod tests {
                 }
             }
             network::MobyNetwork::Name(_name) => panic!("Unexpected network configuration."),
-        };
+        }
     }
 
     #[test]
@@ -354,11 +355,11 @@ mod tests {
         assert!(image_prune_settings.is_enabled());
         assert_eq!(
             image_prune_settings.image_age_cleanup_threshold(),
-            Duration::from_secs(1440 * 60 * 3 * 7)
+            Duration::from_hours(504)
         );
         assert_eq!(
             image_prune_settings.cleanup_recurrence(),
-            Duration::from_secs(1440 * 60 * 3)
+            Duration::from_hours(72)
         );
         assert_eq!(image_prune_settings.cleanup_time(), 600);
     }

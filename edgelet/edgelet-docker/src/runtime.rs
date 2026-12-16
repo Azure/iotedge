@@ -369,9 +369,9 @@ where
         let is_content_trust_enabled = false;
 
         if is_content_trust_enabled {
-            log::info!("Creating image via digest {}...", &image);
+            log::info!("Creating image via digest {image}...");
         } else {
-            log::info!("Creating image via tag {}...", &image);
+            log::info!("Creating image via tag {image}...");
         }
 
         log::debug!("Creating container {} with image {image}...", module.name());
@@ -641,8 +641,7 @@ where
 
         let start_time = system_resources
             .process(sysinfo::Pid::from_u32(process::id()))
-            .map(Process::start_time)
-            .unwrap_or_default();
+            .map_or_default(Process::start_time);
 
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1788,6 +1787,7 @@ mod tests {
     // Compare the total memory returned by the 'total_memory_bytes()' helper method
     // to the value in /proc/meminfo
     #[test]
+    #[allow(clippy::zombie_processes)]
     fn test_total_memory_bytes() {
         // Use 'total_memory_bytes()' helper method to get total memory
         let system_resources = System::new_all();

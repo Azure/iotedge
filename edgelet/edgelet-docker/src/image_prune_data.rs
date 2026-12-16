@@ -338,7 +338,7 @@ mod tests {
         assert!(images.contains_key(
             "sha256:a4d112e0884bd2ba078ab8222e099bc989cc65cd433dfbb74d6de7cee188g4g7"
         ));
-        assert!(images.len() == 1);
+        assert_eq!(1, images.len());
         let old_time =
             images.get("sha256:a4d112e0884bd2ba078ab8222e099bc989cc65cd433dfbb74d6de7cee188g4g7");
 
@@ -363,7 +363,7 @@ mod tests {
         assert!(new_images.contains_key(
             "sha256:a4d112e0884bd2ba078ab8222e099bc989cc65cd433dfbb74d6de7cee188g4g7"
         ));
-        assert!(new_images.len() == 1);
+        assert_eq!(1, new_images.len());
         let new_time = new_images
             .get("sha256:a4d112e0884bd2ba078ab8222e099bc989cc65cd433dfbb74d6de7cee188g4g7");
 
@@ -456,7 +456,7 @@ mod tests {
         let images_to_delete = image_use_data
             .prune_images_from_file(in_use_image_ids)
             .unwrap();
-        assert!(images_to_delete.len() == 2);
+        assert_eq!(2, images_to_delete.len());
 
         // cleanup
         std::fs::remove_dir_all(test_file_dir).unwrap();
@@ -536,10 +536,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(result_map.len() == 3);
-        assert!(result_map.contains_key(&"test1".to_string()));
-        assert!(result_map.contains_key(&"test2".to_string()));
-        assert!(result_map.contains_key(&"test3".to_string()));
+        assert_eq!(3, result_map.len());
+        assert!(result_map.contains_key("test1"));
+        assert!(result_map.contains_key("test2"));
+        assert!(result_map.contains_key("test3"));
 
         // cleanup
         std::fs::remove_dir_all(test_file_dir).unwrap();
@@ -579,33 +579,33 @@ mod tests {
         // currently used
         all_iotedge_images.insert(
             "sha256:670dcc86b69df89a9d5a9e1a7ae5b8f67619c1c74e19de8a35f57d6c06505fd4".to_string(),
-            time - Duration::from_hours(24),
+            time.checked_sub(Duration::from_hours(24)).unwrap(),
         );
         all_iotedge_images.insert(
             "sha256:62aedd01bd8520c43d06b09f7a0f67ba9720bdc04631a8242c65ea995f3ecac8".to_string(),
-            time - Duration::from_hours(24 * 5),
+            time.checked_sub(Duration::from_hours(24 * 5)).unwrap(),
         );
         all_iotedge_images.insert(
             "sha256:a4d112e0884bd2ba078ab8222e075bc656cc65cd433dfbb74d6de7cee188f2f2".to_string(),
-            time - Duration::from_hours(24 * 9),
+            time.checked_sub(Duration::from_hours(24 * 9)).unwrap(),
         );
 
         // others
         all_iotedge_images.insert(
             "sha256:a40d3130a63918663f6e412178d2e83010994bb5a6bdb9ba314ca43013c05331".to_string(),
-            time - Duration::from_hours(12),
+            time.checked_sub(Duration::from_hours(12)).unwrap(),
         );
         all_iotedge_images.insert(
             "sha256:269d9943b0d310e1ab49a55e14752596567a74daa37270c6217abfc33f48f7f5".to_string(),
-            time - Duration::from_hours(24 * 12),
+            time.checked_sub(Duration::from_hours(24 * 12)).unwrap(),
         );
         all_iotedge_images.insert(
             "sha256:a1e6072c125f6102f410418ca0647841376982b460ab570916b01f264daf89af".to_string(),
-            time - Duration::from_hours(24 * 13),
+            time.checked_sub(Duration::from_hours(24 * 13)).unwrap(),
         );
         all_iotedge_images.insert(
             "sha256:a4d112e0884bd2ba078ab8222e075bc989cc65cd433dfbb74d6de7cee188g4g7".to_string(),
-            time - Duration::from_hours(24 * 8),
+            time.checked_sub(Duration::from_hours(24 * 8)).unwrap(),
         );
 
         let (to_delete, carry_over) = process_state(
@@ -614,7 +614,7 @@ mod tests {
             Duration::from_hours(24),
         )
         .unwrap();
-        assert!(to_delete.len() == 3);
-        assert!(carry_over.len() == 4);
+        assert_eq!(3, to_delete.len());
+        assert_eq!(4, carry_over.len());
     }
 }

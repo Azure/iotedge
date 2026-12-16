@@ -68,14 +68,14 @@ where
         let (support_bundle, bundle_size) = {
             let runtime = self.runtime.lock().await;
 
-            support_bundle::make_bundle(
+            Box::pin(support_bundle::make_bundle(
                 support_bundle::OutputLocation::Memory,
                 log_options,
                 edge_only,
                 false,
                 self.iothub_hostname,
                 &(*runtime),
-            )
+            ))
             .await
             .map_err(edgelet_http::error::server_error)
         }?;

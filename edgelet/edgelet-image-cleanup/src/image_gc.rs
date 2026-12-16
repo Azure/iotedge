@@ -191,6 +191,6 @@ mod tests {
             TOTAL_MINS_IN_DAY - (curr_minutes - cleanup_minutes)
         };
 
-        assert!(answer == result);
+        assert_eq!(answer, result);
     }
 }

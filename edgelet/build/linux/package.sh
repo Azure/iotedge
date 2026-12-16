@@ -2,6 +2,10 @@
 
 set -e
 
+: "${DOCKER_IMAGE:?DOCKER_IMAGE must be set to the build container image}"
+: "${PACKAGE_OS:?PACKAGE_OS must be set to the target OS}"
+: "${PACKAGE_ARCH:?PACKAGE_ARCH must be set to the target architecture}"
+
 # Get directory of running script
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -33,12 +37,6 @@ case "$PACKAGE_OS" in
         else
             RPM_RELEASE="$REVISION"
         fi
-
-        case "$PACKAGE_ARCH" in
-            'amd64')
-                DOCKER_IMAGE='redhat/ubi8:latest'
-                ;;
-        esac
         ;;
 
     'redhat9')
@@ -59,31 +57,8 @@ case "$PACKAGE_OS" in
         else
             RPM_RELEASE="$REVISION"
         fi
-
-        case "$PACKAGE_ARCH" in
-            'amd64')
-                DOCKER_IMAGE='redhat/ubi9:latest'
-                ;;
-        esac
-        ;;
-
-    'debian12')
-        DOCKER_IMAGE='mcr.microsoft.com/mirror/docker/library/debian:bookworm-slim'
-        ;;
-
-    'ubuntu22.04')
-        DOCKER_IMAGE='mcr.microsoft.com/mirror/docker/library/ubuntu:22.04'
-        ;;
-    
-    'ubuntu24.04')
-        DOCKER_IMAGE='mcr.microsoft.com/mirror/docker/library/ubuntu:24.04'
         ;;
 esac
-
-if [ -z "$DOCKER_IMAGE" ]; then
-    echo "Unrecognized target [$PACKAGE_OS.$PACKAGE_ARCH]" >&2
-    exit 1
-fi
 
 case "$PACKAGE_ARCH" in
     'amd64')

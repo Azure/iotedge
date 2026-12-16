@@ -1,3 +1,8 @@
+# 2.0.6 (2026-12-15)
+
+The following Docker images were updated because their base images changed:
+* azureiotedge-metrics-collector
+
 # 2.0.5 (2026-12-03)
 
 The following Docker images were updated because their base images changed:

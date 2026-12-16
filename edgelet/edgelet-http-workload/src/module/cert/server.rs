@@ -84,7 +84,7 @@ where
         // with previous versions.
         let module_id = self.module_id.trim_start_matches('$');
 
-        let cert_id = format!("aziot-edged/module/{}:{}:server", &module_id, &self.gen_id);
+        let cert_id = format!("aziot-edged/module/{}:{}:server", module_id, self.gen_id);
 
         // SANs take precedence over CN. The CN must be in the SAN list to be considered.
         let common_name_san = common_name.clone();
@@ -190,14 +190,14 @@ mod tests {
         let response = post(route).await.unwrap();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let cert_response =
-            serde_json::from_str::<CertificateResponse>(&String::from_utf8(body.to_vec()).unwrap())
+            serde_json::from_str::<CertificateResponse>(str::from_utf8(&body).unwrap())
                 .unwrap()
                 .certificate;
 
         let cert = openssl::x509::X509::from_pem(cert_response.as_bytes())
             .map_err(|_| edgelet_http::error::server_error("failed to parse cert"));
         let sans = cert.unwrap().subject_alt_names();
-        for san in sans.unwrap().iter() {
+        for san in &sans.unwrap() {
             let name = san.dnsname().unwrap();
             assert_eq!(MODULE_NAME.to_lowercase(), name.to_lowercase());
         }
