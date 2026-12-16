@@ -16,7 +16,15 @@ REVISION="${REVISION:-1}"
 DEFAULT_VERSION="$(cat "$PROJECT_ROOT/version.txt")"
 VERSION="${VERSION:-$DEFAULT_VERSION}"
 
-DOCKER_VOLUME_MOUNTS=''
+IDENTITY_PACKAGE_ARGS=()
+if [ -n "${IDENTITY_PACKAGE_DIR:-}" ]; then
+    if [ ! -d "$IDENTITY_PACKAGE_DIR" ]; then
+        echo "Identity Service package directory not found: $IDENTITY_PACKAGE_DIR" >&2
+        exit 1
+    fi
+    identity_package_dir="$(realpath -e "$IDENTITY_PACKAGE_DIR")"
+    IDENTITY_PACKAGE_ARGS+=(-v "$identity_package_dir:/identity-packages:ro" -e 'IDENTITY_PACKAGE_DIR=/identity-packages')
+fi
 
 case "$PACKAGE_OS" in
     'redhat8')
@@ -336,7 +344,7 @@ docker run --rm \
     -e 'USER=root' \
     -v "$BUILD_REPOSITORY_LOCALPATH:/project" \
     -i \
-    $DOCKER_VOLUME_MOUNTS \
+    "${IDENTITY_PACKAGE_ARGS[@]}" \
     "$DOCKER_IMAGE" \
     sh -c "
         set -e &&
@@ -344,6 +352,35 @@ docker run --rm \
         cat /etc/os-release &&
 
         $SETUP_COMMAND
+
+        if [ -n \"\${IDENTITY_PACKAGE_DIR:-}\" ]; then
+            case '$PACKAGE_OS' in
+                redhat8|redhat9) set -- \"\$IDENTITY_PACKAGE_DIR\"/aziot-identity-service-[0-9]*.rpm ;;
+                *) set -- \"\$IDENTITY_PACKAGE_DIR\"/aziot-identity-service_[0-9]*.deb ;;
+            esac
+            if [ \"\$#\" -ne 1 ] || [ ! -f \"\$1\" ]; then
+                echo 'Expected exactly one staged aziot-identity-service package' >&2
+                exit 1
+            fi
+            case \"\$1\" in
+                *.rpm)
+                    metadata=/project/edgelet/contrib/enterprise-linux/aziot-edge.spec
+                    dist=\$(rpm --eval '%{?dist}') || exit 1
+                    pin=\$(sed -nE \"s/^Requires:[[:space:]]+aziot-identity-service = ([^%[:space:]]+)%\\{\\?dist\\}$/\\1\$dist/p\" \"\$metadata\") || exit 1
+                    version=\$(rpm -qp --qf '%{VERSION}-%{RELEASE}' \"\$1\") || exit 1
+                    ;;
+                *.deb)
+                    metadata=/project/edgelet/contrib/debian/control
+                    pin=\$(sed -nE 's/^Depends: .*aziot-identity-service \\(= ([^ )]+)\\)(,.*)?$/\\1/p' \"\$metadata\") || exit 1
+                    version=\$(dpkg-deb -f \"\$1\" Version) || exit 1
+                    ;;
+            esac
+            if [ -z \"\$pin\" ] || [ \"\$pin\" != \"\$version\" ]; then
+                printf 'aziot-identity-service version mismatch: %s pins %s, but CI staged %s\\n' \
+                    \"\$metadata\" \"\${pin:-<missing exact pin>}\" \"\${version:-<unknown>}\" >&2
+                exit 1
+            fi
+        fi &&
 
         echo 'Installing rustup' &&
         curl -sSLf https://sh.rustup.rs | sh -s -- -y &&
