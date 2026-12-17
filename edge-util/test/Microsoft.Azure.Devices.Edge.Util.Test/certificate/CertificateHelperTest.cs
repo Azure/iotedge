@@ -32,19 +32,37 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
         [InlineData("CN=device1, CN=device2", "device1", false)]
         [InlineData("CN=device1, CN=device2", "device2", false)]
         [InlineData("CN=device1, CN=device1", "device1", false)]
-        [InlineData("CN=device1 + OU=site", "device1", true)]
-        [InlineData("CN=device1, O=site + OU=floor", "device1", true)]
-        [InlineData("CN=device1 + CN=device2", "device2", false)]
         public void ValidateCommonNameUsesOnlyUnambiguousSubjectAttribute(string subject, string commonName, bool expected)
         {
-            using (ECDsa key = ECDsa.Create())
+            AssertCommonName(new X500DistinguishedName(subject), commonName, expected);
+        }
+
+        [Theory]
+        [InlineData("2.5.4.3", "device1", "2.5.4.11", "site", false, "device1", true)]
+        [InlineData("2.5.4.10", "site", "2.5.4.11", "floor", true, "device1", true)]
+        [InlineData("2.5.4.3", "device1", "2.5.4.3", "device2", false, "device2", false)]
+        public void ValidateCommonNameHandlesMultiValuedRdn(string firstOid, string firstValue, string secondOid, string secondValue, bool separateCommonName, string commonName, bool expected)
+        {
+            // Encode the RDN directly because distinguished-name text parsing varies by platform.
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
             {
-                var request = new CertificateRequest(new X500DistinguishedName(subject), key, HashAlgorithmName.SHA256);
-                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                using (writer.PushSetOf())
                 {
-                    Assert.Equal(expected, CertificateHelper.ValidateCommonName(certificate, commonName));
+                    WriteSubjectAttribute(writer, firstOid, firstValue);
+                    WriteSubjectAttribute(writer, secondOid, secondValue);
+                }
+
+                if (separateCommonName)
+                {
+                    using (writer.PushSetOf())
+                    {
+                        WriteSubjectAttribute(writer, "2.5.4.3", commonName);
+                    }
                 }
             }
+
+            AssertCommonName(new X500DistinguishedName(writer.Encode()), commonName, expected);
         }
 
         [Theory]
@@ -53,7 +71,6 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
         [InlineData(UniversalTagNumber.T61String, "device1", true)]
         [InlineData(UniversalTagNumber.BMPString, "device1", true)]
         [InlineData(UniversalTagNumber.UTF8String, "", false)]
-        [InlineData(UniversalTagNumber.OctetString, "device1", false)]
         public void ValidateCommonNameDecodesSubjectValue(UniversalTagNumber encoding, string commonName, bool expected)
         {
             var writer = new AsnWriter(AsnEncodingRules.DER);
@@ -62,30 +79,17 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
             using (writer.PushSequence())
             {
                 writer.WriteObjectIdentifier("2.5.4.3");
-                if (encoding == UniversalTagNumber.OctetString)
-                {
-                    writer.WriteOctetString(Encoding.UTF8.GetBytes(commonName));
-                }
-                else
-                {
-                    writer.WriteCharacterString(encoding, commonName);
-                }
+                writer.WriteCharacterString(encoding, commonName);
             }
 
-            using (ECDsa key = ECDsa.Create())
-            {
-                var request = new CertificateRequest(new X500DistinguishedName(writer.Encode()), key, HashAlgorithmName.SHA256);
-                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
-                {
-                    Assert.Equal(expected, CertificateHelper.ValidateCommonName(certificate, commonName));
-                }
-            }
+            AssertCommonName(new X500DistinguishedName(writer.Encode()), commonName, expected);
         }
 
         [Theory]
+        [InlineData(new byte[] { 0x04, 0x01, 0x31 })]
         [InlineData(new byte[] { 0x0C, 0x01, 0xFF })]
         [InlineData(new byte[] { 0x80, 0x01, 0x31 })]
-        public void ValidateCommonNameRejectsMalformedSubjectValue(byte[] encodedValue)
+        public void GetCommonNameFromSubjectRejectsInvalidSubjectValue(byte[] encodedValue)
         {
             var writer = new AsnWriter(AsnEncodingRules.DER);
             using (writer.PushSequence())
@@ -96,14 +100,8 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
                 writer.WriteEncodedValue(encodedValue);
             }
 
-            using (ECDsa key = ECDsa.Create())
-            {
-                var request = new CertificateRequest(new X500DistinguishedName(writer.Encode()), key, HashAlgorithmName.SHA256);
-                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
-                {
-                    Assert.False(CertificateHelper.ValidateCommonName(certificate, "device1"));
-                }
-            }
+            // Certificate loading can reject these values before the subject parser runs.
+            Assert.False(CertificateHelper.GetCommonNameFromSubject(new X500DistinguishedName(writer.Encode())).HasValue);
         }
 
         [Fact]
@@ -514,6 +512,27 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
             var thumbprints = new[] { "abcdef1953f481879eec6730c565e8849360a9d3b9d230071da29e3fe9751071", "1234567893f481879eec6730c565e8849360a9d3b9d230071da29e3fe9751071" };
 
             Assert.False(CertificateHelper.ValidateCertificateThumbprint(certificate, thumbprints));
+        }
+
+        static void AssertCommonName(X500DistinguishedName subject, string commonName, bool expected)
+        {
+            using (ECDsa key = ECDsa.Create())
+            {
+                var request = new CertificateRequest(subject, key, HashAlgorithmName.SHA256);
+                using (X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)))
+                {
+                    Assert.Equal(expected, CertificateHelper.ValidateCommonName(certificate, commonName));
+                }
+            }
+        }
+
+        static void WriteSubjectAttribute(AsnWriter writer, string oid, string value)
+        {
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier(oid);
+                writer.WriteCharacterString(UniversalTagNumber.UTF8String, value);
+            }
         }
     }
 }

@@ -392,13 +392,7 @@ namespace Microsoft.Azure.Devices.Edge.Util
             return (certWithPrivateKey, certsChain);
         }
 
-        static string ToHexString(byte[] bytes)
-        {
-            Preconditions.CheckNotNull(bytes);
-            return BitConverter.ToString(bytes).Replace("-", string.Empty);
-        }
-
-        static Option<string> GetCommonNameFromSubject(X500DistinguishedName subject)
+        internal static Option<string> GetCommonNameFromSubject(X500DistinguishedName subject)
         {
             Option<string> commonName = Option.None<string>();
             try
@@ -449,6 +443,12 @@ namespace Microsoft.Azure.Devices.Edge.Util
             }
 
             return commonName;
+        }
+
+        static string ToHexString(byte[] bytes)
+        {
+            Preconditions.CheckNotNull(bytes);
+            return BitConverter.ToString(bytes).Replace("-", string.Empty);
         }
 
         static X509Certificate2 AttachPrivateKey(X509Certificate2 certificate, string pemEncodedKey, ILogger logger)
