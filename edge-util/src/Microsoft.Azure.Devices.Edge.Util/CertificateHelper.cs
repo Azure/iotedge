@@ -3,6 +3,7 @@ namespace Microsoft.Azure.Devices.Edge.Util
 {
     using System;
     using System.Collections.Generic;
+    using System.Formats.Asn1;
     using System.IO;
     using System.Linq;
     using System.Runtime.InteropServices;
@@ -122,7 +123,7 @@ namespace Microsoft.Azure.Devices.Edge.Util
             Preconditions.CheckNotNull(certificate);
             Preconditions.CheckNotNull(commonName);
 
-            return GetCommonNameFromSubject(certificate.Subject)
+            return GetCommonNameFromSubject(certificate.SubjectName)
                 .Map(subject => commonName.Equals(subject, StringComparison.Ordinal))
                 .GetOrElse(() => false);
         }
@@ -391,31 +392,63 @@ namespace Microsoft.Azure.Devices.Edge.Util
             return (certWithPrivateKey, certsChain);
         }
 
+        internal static Option<string> GetCommonNameFromSubject(X500DistinguishedName subject)
+        {
+            Option<string> commonName = Option.None<string>();
+            try
+            {
+                var reader = new AsnReader(subject.RawData, AsnEncodingRules.DER);
+                AsnReader name = reader.ReadSequence();
+                while (name.HasData)
+                {
+                    AsnReader relativeName = name.ReadSetOf();
+                    while (relativeName.HasData)
+                    {
+                        AsnReader attribute = relativeName.ReadSequence();
+                        if (attribute.ReadObjectIdentifier() == "2.5.4.3")
+                        {
+                            if (commonName.HasValue)
+                            {
+                                return Option.None<string>();
+                            }
+
+                            Asn1Tag tag = attribute.PeekTag();
+                            if (tag.TagClass != TagClass.Universal)
+                            {
+                                return Option.None<string>();
+                            }
+
+                            string value = attribute.ReadCharacterString((UniversalTagNumber)tag.TagValue);
+                            if (value.Length == 0)
+                            {
+                                return Option.None<string>();
+                            }
+
+                            commonName = Option.Some(value);
+                        }
+                        else
+                        {
+                            attribute.ReadEncodedValue();
+                        }
+
+                        attribute.ThrowIfNotEmpty();
+                    }
+                }
+
+                reader.ThrowIfNotEmpty();
+            }
+            catch (Exception ex) when (ex is AsnContentException || ex is ArgumentOutOfRangeException)
+            {
+                return Option.None<string>();
+            }
+
+            return commonName;
+        }
+
         static string ToHexString(byte[] bytes)
         {
             Preconditions.CheckNotNull(bytes);
             return BitConverter.ToString(bytes).Replace("-", string.Empty);
-        }
-
-        static Option<string> GetCommonNameFromSubject(string subject)
-        {
-            Option<string> commonName = Option.None<string>();
-            string[] parts = subject.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-
-            foreach (string part in parts)
-            {
-                string partTrimed = part.Trim();
-                if (partTrimed.StartsWith("CN", StringComparison.OrdinalIgnoreCase))
-                {
-                    string[] cnParts = partTrimed.Split(new char[] { '=' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (cnParts.Length > 1)
-                    {
-                        commonName = Option.Some(cnParts[1].Trim());
-                    }
-                }
-            }
-
-            return commonName;
         }
 
         static X509Certificate2 AttachPrivateKey(X509Certificate2 certificate, string pemEncodedKey, ILogger logger)
