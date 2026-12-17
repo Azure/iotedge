@@ -2,6 +2,9 @@ parameters:
   - name: build_single
     type: string
     default: ''
+  - name: ubuntu2604_package_pilot
+    type: boolean
+    default: false
   - name: linux_packages
     type: object
     default:
@@ -96,6 +99,7 @@ stages:
     condition: |
       and(
         succeeded(), or(
+          ${{ parameters.ubuntu2604_package_pilot }},
           not('${{ parameters['build_single'] }}'),
           eq(dependencies.CheckBuildPackages.outputs['check_source_change_edgelet.check_files.EDGELETCHANGES'], 'true')
         )
@@ -121,6 +125,16 @@ stages:
                 target.identity: ${{ target.identity }}
                 target.iotedged: ${{ target.iotedged }}
               steps:
+                - ${{ if parameters.ubuntu2604_package_pilot }}:
+                  - bash: |
+                      set -eu
+                      if [ "$PILOT_CONTAINER" = APPROVED_UBUNTU_2604_CONTAINER_REQUIRED ]; then
+                        echo 'Bind a reviewed Ubuntu 26.04 CI build container before dispatch.' >&2
+                        exit 1
+                      fi
+                    env:
+                      PILOT_CONTAINER: $(os.container)
+                    displayName: Verify pilot container is configured
                 - bash: |
                     BASE_VERSION=`cat $BUILD_SOURCESDIRECTORY/edgelet/version.txt`
                     VERSION="$BASE_VERSION~$BUILD_BUILDNUMBER"
@@ -276,6 +290,7 @@ stages:
         condition:
           and(
             succeeded(),
+            not(${{ parameters.ubuntu2604_package_pilot }}),
             or(eq(variables['build.linux.mariner'], ''), eq(variables['build.linux.mariner'], true))
           )
         timeoutInMinutes: 90

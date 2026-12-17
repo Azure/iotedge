@@ -21,6 +21,27 @@ variables:
   Codeql.Enabled: false
   DisableDockerDetector: true
 
+parameters:
+  - name: ubuntu2604PackagePilot
+    type: boolean
+    default: false
+
 stages:
-  - template: templates/build-images.yaml
-  - template: templates/build-packages.yaml
+  - ${{ if not(parameters.ubuntu2604PackagePilot) }}:
+    - template: templates/build-images.yaml
+    - template: templates/build-packages.yaml
+  - ${{ if parameters.ubuntu2604PackagePilot }}:
+    - template: templates/build-packages.yaml
+      parameters:
+        build_single: 'ubuntu26.04:amd64'
+        ubuntu2604_package_pilot: true
+        linux_packages:
+          - os:
+              # The 26.04 numeric mirror tag is absent. Pin the verified resolute mirror digest.
+              container: mcr.microsoft.com/mirror/docker/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+              identity: ubuntu:26.04
+              iotedge: ubuntu26.04
+            targets:
+              - arch: amd64
+                identity: iot-identity-service/packages/ubuntu2604/amd64
+                iotedged: edgelet/target/release
