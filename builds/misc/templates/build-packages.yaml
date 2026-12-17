@@ -178,6 +178,8 @@ stages:
                   displayName: Clean up iot-identity-service
                 - script: edgelet/build/linux/package.sh
                   displayName: Create aziot-edge packages
+                  env:
+                    DOCKER_IMAGE: $(os.container)
                 - task: CopyFiles@2
                   displayName: Copy aziot-edge packages to artifact staging
                   inputs:
