@@ -1,6 +1,11 @@
 trigger: none
 pr: none
 
+parameters:
+  - name: runUbuntu2604Pilot
+    type: boolean
+    default: false
+
 resources:
   pipelines:
   - pipeline: ci-build
@@ -45,665 +50,734 @@ jobs:
           serviceConnection: '$(az.subscription)'
 
 ################################################################################
-  - job: debian_12_amd64
+  - ${{ if eq(parameters.runUbuntu2604Pilot, true) }}:
+    - job: ubuntu_2604_pilot_amd64
 ################################################################################
-    displayName: Debian 12 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Ubuntu 26.04 amd64 (opt-in pilot)
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded()
 
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-debian-12-msmoby
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-ubuntu-26.04-amd64-pilot
 
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-debian12-amd64
-      artifactName: iotedged-debian12-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        minimal: true
+        builtImages: false
+        builtPackages: false
+        az.pipeline.images.artifacts: core-linux
+        cr.labelPrefix: microsoft/
+        arch: amd64
+        identityArtifactName: aziot-identity-ubuntu26.04-amd64
+        artifactName: iotedged-ubuntu26.04-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
+      timeoutInMinutes: 90
 
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-
-################################################################################
-  - job: debian_12_arm64v8
-################################################################################
-    displayName: Debian 12 arm64v8
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
-
-    pool:
-      name: $(pool.linux.arm.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-debian-12-arm64-msmoby
-
-    variables:
-      os: linux
-      arch: arm64v8
-      identityArtifactName: aziot-identity-debian12-aarch64
-      artifactName: iotedged-debian12-aarch64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - bash: |
+          set -eu
+          if [ "$ACR_SERVER" != edgebuilds.azurecr.io ]; then
+            echo 'Unexpected registry for Ubuntu 26.04 pilot.' >&2
+            exit 1
+          fi
+        displayName: Verify pilot module registry
+        env:
+          ACR_SERVER: $(containerRegistryServer)
+      - template: templates/e2e-setup.yaml
+        parameters:
+          imageArtifactBuildId: '197207406'
+          packageArtifactBuildId: '197272085'
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: debian_12_arm32v7
+  - ${{ if not(parameters.runUbuntu2604Pilot) }}:
+    - job: debian_12_amd64
 ################################################################################
-    displayName: Debian 12 arm32v7
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Debian 12 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.custom.name)
-      demands: deb12-e2e-tests
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-debian-12-msmoby
 
-    variables:
-      os: linux
-      arch: arm32v7
-      identityArtifactName: aziot-identity-debian12-arm32v7
-      artifactName: iotedged-debian12-arm32v7
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-debian12-amd64
+        artifactName: iotedged-debian12-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 120
+      timeoutInMinutes: 90
 
-    steps:
-    - template: templates/e2e-clean-directory.yaml
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-clear-docker-cached-images.yaml
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-
-################################################################################
-  - job: ubuntu_2204_amd64
-################################################################################
-    displayName: Ubuntu 22.04 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
-
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
-
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-ubuntu22.04-amd64
-      artifactName: iotedged-ubuntu22.04-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-
-    timeoutInMinutes: 90
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: ubuntu_2204_arm64v8
+    - job: debian_12_arm64v8
 ################################################################################
-    displayName: Ubuntu 22.04 arm64v8
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Debian 12 arm64v8
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.linux.arm.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-ubuntu-22.04-arm64-msmoby
+      pool:
+        name: $(pool.linux.arm.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-debian-12-arm64-msmoby
 
-    variables:
-      os: linux
-      arch: arm64v8
-      identityArtifactName: aziot-identity-ubuntu22.04-aarch64
-      artifactName: iotedged-ubuntu22.04-aarch64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        arch: arm64v8
+        identityArtifactName: aziot-identity-debian12-aarch64
+        artifactName: iotedged-debian12-aarch64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: ubuntu_2404_amd64
+    - job: debian_12_arm32v7
 ################################################################################
-    displayName: Ubuntu 24.04 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Debian 12 arm32v7
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-ubuntu-24.04-msmoby
+      pool:
+        name: $(pool.custom.name)
+        demands: deb12-e2e-tests
 
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-ubuntu24.04-amd64
-      artifactName: iotedged-ubuntu24.04-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        arch: arm32v7
+        identityArtifactName: aziot-identity-debian12-arm32v7
+        artifactName: iotedged-debian12-arm32v7
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
+      timeoutInMinutes: 120
 
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-
-################################################################################
-  - job: ubuntu_2404_arm64v8
-################################################################################
-    displayName: Ubuntu 24.04 arm64v8
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
-
-    pool:
-      name: $(pool.linux.arm.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-ubuntu-24.04-arm64-msmoby
-
-    variables:
-      os: linux
-      arch: arm64v8
-      identityArtifactName: aziot-identity-ubuntu24.04-aarch64
-      artifactName: iotedged-ubuntu24.04-aarch64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - template: templates/e2e-clean-directory.yaml
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-clear-docker-cached-images.yaml
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: snaps
+    - job: ubuntu_2204_amd64
 ################################################################################
-    displayName: Snaps
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Ubuntu 22.04 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    variables:
-      os: linux
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
 
-    strategy:
-      matrix:
-        amd64:
-          arch: amd64
-          pool: $(pool.linux.name)
-          image: agent-aziotedge-ubuntu-22.04
-          identityArtifactName: aziot-identity-snap-amd64
-          artifactName: iotedged-snap-amd64
-        arm64v8:
-          arch: arm64v8
-          pool: $(pool.linux.arm.name)
-          image: agent-aziotedge-ubuntu-22.04-arm64
-          identityArtifactName: aziot-identity-snap-aarch64
-          artifactName: iotedged-snap-aarch64
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-ubuntu22.04-amd64
+        artifactName: iotedged-ubuntu22.04-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    pool:
-      name: $(pool)
-      demands:
-      - ImageOverride -equals $(image)
+      timeoutInMinutes: 90
 
-    steps:
-    - script: |
-        sudo snap install docker
-      displayName: Install Docker as a snap
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-
-  ################################################################################
-  - job: redhat8_amd64
-  ################################################################################
-    displayName: RedHat8 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
-
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-rhel-8-msmoby
-
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-redhat8-amd64
-      artifactName: iotedged-redhat8-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-
-  ################################################################################
-  - job: redhat9_amd64
-  ################################################################################
-    displayName: RedHat9 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
-
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-rhel-9-msmoby
-
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-redhat9-amd64
-      artifactName: iotedged-redhat9-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: linux_amd64_proxy
+    - job: ubuntu_2204_arm64v8
 ################################################################################
-    displayName: Linux amd64 behind a proxy
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Ubuntu 22.04 arm64v8
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.custom.name)
-      demands: new-e2e-proxy
+      pool:
+        name: $(pool.linux.arm.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-ubuntu-22.04-arm64-msmoby
 
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-ubuntu24.04-amd64
-      artifactName: iotedged-ubuntu24.04-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
-      # skip component governance detection to avoid proxy issues. It is checked in the other jobs.
-      skipComponentGovernanceDetection: true
+      variables:
+        os: linux
+        arch: arm64v8
+        identityArtifactName: aziot-identity-ubuntu22.04-aarch64
+        artifactName: iotedged-ubuntu22.04-aarch64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    steps:
-    - template: templates/e2e-clean-directory.yaml
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-clear-docker-cached-images.yaml
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
-        test_type: http_proxy
+      timeoutInMinutes: 90
+
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: azurelinux3_amd64
+    - job: ubuntu_2404_amd64
 ################################################################################
-    displayName: Azure Linux 3.0 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Ubuntu 24.04 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.linux.name)
-      demands:
-        - ImageOverride -equals agent-aziotedge-azurelinux-3.0-msmoby
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-ubuntu-24.04-msmoby
 
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-azurelinux3-amd64
-      artifactName: iotedged-azurelinux3-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-ubuntu24.04-amd64
+        artifactName: iotedged-ubuntu24.04-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
+      timeoutInMinutes: 90
 
-    steps:
-    - bash: |
-        echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
-      displayName: Add hostname to /etc/hosts
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: azurelinux3_arm64v8
+    - job: ubuntu_2404_arm64v8
 ################################################################################
-    displayName: Azure Linux 3.0 arm64v8
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
-    condition: succeeded('Token')
+      displayName: Ubuntu 24.04 arm64v8
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
 
-    pool:
-      name: $(pool.linux.arm.name)
-      demands:
-        - ImageOverride -equals agent-aziotedge-azurelinux-3.0-arm64-msmoby
+      pool:
+        name: $(pool.linux.arm.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-ubuntu-24.04-arm64-msmoby
 
-    variables:
-      os: linux
-      arch: arm64v8
-      identityArtifactName: aziot-identity-azurelinux3-aarch64
-      artifactName: iotedged-azurelinux3-aarch64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+      variables:
+        os: linux
+        arch: arm64v8
+        identityArtifactName: aziot-identity-ubuntu24.04-aarch64
+        artifactName: iotedged-ubuntu24.04-aarch64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
 
-    steps:
-    - bash: |
-        echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
-      displayName: Add hostname to /etc/hosts
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+################################################################################
+    # Keep the preview image opt-in until qualification is complete.
+    - job: snaps
+################################################################################
+      displayName: Snaps
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      variables:
+        os: linux
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+      strategy:
+        matrix:
+          amd64:
+            arch: amd64
+            pool: $(pool.linux.name)
+            image: agent-aziotedge-ubuntu-22.04
+            identityArtifactName: aziot-identity-snap-amd64
+            artifactName: iotedged-snap-amd64
+          arm64v8:
+            arch: arm64v8
+            pool: $(pool.linux.arm.name)
+            image: agent-aziotedge-ubuntu-22.04-arm64
+            identityArtifactName: aziot-identity-snap-aarch64
+            artifactName: iotedged-snap-aarch64
+
+      pool:
+        name: $(pool)
+        demands:
+        - ImageOverride -equals $(image)
+
+      steps:
+      - script: |
+          sudo snap install docker
+        displayName: Install Docker as a snap
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
+
+    ################################################################################
+    - job: redhat8_amd64
+    ################################################################################
+      displayName: RedHat8 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-rhel-8-msmoby
+
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-redhat8-amd64
+        artifactName: iotedged-redhat8-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
+
+    ################################################################################
+    - job: redhat9_amd64
+    ################################################################################
+      displayName: RedHat9 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      pool:
+        name: $(pool.linux.name)
+        demands:
+        - ImageOverride -equals agent-aziotedge-rhel-9-msmoby
+
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-redhat9-amd64
+        artifactName: iotedged-redhat9-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+      steps:
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
+
+################################################################################
+    - job: linux_amd64_proxy
+################################################################################
+      displayName: Linux amd64 behind a proxy
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      pool:
+        name: $(pool.custom.name)
+        demands: new-e2e-proxy
+
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-ubuntu24.04-amd64
+        artifactName: iotedged-ubuntu24.04-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+        # skip component governance detection to avoid proxy issues. It is checked in the other jobs.
+        skipComponentGovernanceDetection: true
+
+      steps:
+      - template: templates/e2e-clean-directory.yaml
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-clear-docker-cached-images.yaml
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
+          test_type: http_proxy
+
+################################################################################
+    - job: azurelinux3_amd64
+################################################################################
+      displayName: Azure Linux 3.0 amd64
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      pool:
+        name: $(pool.linux.name)
+        demands:
+          - ImageOverride -equals agent-aziotedge-azurelinux-3.0-msmoby
+
+      variables:
+        os: linux
+        arch: amd64
+        identityArtifactName: aziot-identity-azurelinux3-amd64
+        artifactName: iotedged-azurelinux3-amd64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+      timeoutInMinutes: 90
+
+      steps:
+      - bash: |
+          echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
+        displayName: Add hostname to /etc/hosts
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'
+
+################################################################################
+    - job: azurelinux3_arm64v8
+################################################################################
+      displayName: Azure Linux 3.0 arm64v8
+      dependsOn:
+      - Token
+      - ContainerRegistryCredentials
+      condition: succeeded('Token')
+
+      pool:
+        name: $(pool.linux.arm.name)
+        demands:
+          - ImageOverride -equals agent-aziotedge-azurelinux-3.0-arm64-msmoby
+
+      variables:
+        os: linux
+        arch: arm64v8
+        identityArtifactName: aziot-identity-azurelinux3-aarch64
+        artifactName: iotedged-azurelinux3-aarch64
+        dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+        rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+        rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+        rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+        sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+        containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+        containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+        containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+      timeoutInMinutes: 90
+
+      steps:
+      - bash: |
+          echo "127.0.0.1 $(hostname)" | sudo tee -a /etc/hosts
+        displayName: Add hostname to /etc/hosts
+      - template: templates/e2e-setup.yaml
+        parameters:
+          containerRegistryServer: '$(containerRegistryServer)'
+          containerRegistryUsername: '$(containerRegistryUsername)'
+          dpsIdScope: '$(dps.idScope)'
+          eventHubName: '$(eventhub.name)'
+          eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+          iotHubHostName: '$(iothub.hostname)'
+          iotHubResourceId: '$(iothub.resourceid)'
+          rootCaCertificate: '$(rootCaCertificate)'
+          rootCaKey: '$(rootCaKey)'
+      - template: templates/e2e-run.yaml
+        parameters:
+          azureSubscription: '$(az.subscription)'
+          containerRegistryPassword: '$(containerRegistryPassword)'
+          dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+          rootCaPassword: '$(rootCaPassword)'
+          sas_uri: '$(sas_uri)'

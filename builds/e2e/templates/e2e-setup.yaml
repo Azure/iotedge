@@ -8,6 +8,8 @@ parameters:
   iotHubResourceId: 'optional'
   rootCaCertificate: ''
   rootCaKey: ''
+  imageArtifactBuildId: '$(resources.pipeline.ci-build.runID)'
+  packageArtifactBuildId: '$(resources.pipeline.ci-build.runID)'
 
 steps:
   - checkout: self
@@ -69,7 +71,7 @@ steps:
       project: $(resources.pipeline.ci-build.projectID)
       pipeline: $(resources.pipeline.ci-build.pipelineName)
       buildVersionToDownload: specific
-      buildId: $(resources.pipeline.ci-build.runID)
+      buildId: ${{ parameters.imageArtifactBuildId }}
       downloadType: single
       artifactName: $(az.pipeline.images.artifacts)
       allowPartiallySucceededBuilds: true
@@ -83,7 +85,7 @@ steps:
       project: $(resources.pipeline.ci-build.projectID)
       pipeline: $(resources.pipeline.ci-build.pipelineName)
       buildVersionToDownload: specific
-      buildId: $(resources.pipeline.ci-build.runID)
+      buildId: ${{ parameters.packageArtifactBuildId }}
       downloadType: single
       artifactName: $(identityArtifactName)
       allowPartiallySucceededBuilds: true
@@ -96,7 +98,7 @@ steps:
       project: $(resources.pipeline.ci-build.projectID)
       pipeline: $(resources.pipeline.ci-build.pipelineName)
       buildVersionToDownload: specific
-      buildId: $(resources.pipeline.ci-build.runID)
+      buildId: ${{ parameters.packageArtifactBuildId }}
       downloadType: single
       artifactName: $(artifactName)
       allowPartiallySucceededBuilds: true
