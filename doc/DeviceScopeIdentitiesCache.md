@@ -49,3 +49,22 @@ Recovery is limited to leaves whose parent is the current Edge device. It does
 not discover missing intermediate gateways from scope IDs or bypass the
 authorization chain required to query other devices in a nested hierarchy.
 Periodic bulk refreshes can still remove identities omitted from their results.
+
+## Nested scope request authorization
+
+A nested scope request must authenticate the child `$edgeHub` named in its route.
+The supplied chain must end at that child, but it does not establish hierarchy
+membership. The serving hub uses its own cached hierarchy to verify a delegated
+origin before using it for a lookup. Returned identities must place the target,
+origin, and authenticated child in the required order in one trusted chain.
+
+A target cached under another Edge gateway is rechecked through that gateway
+before a lookup under the requested origin. This preserves on-demand reparenting
+without treating a caller's lack of scope as removal of a valid sibling identity.
+Authorized warm-cache responses remain available when upstream is unreachable.
+
+A cold delegated request whose caller's module identity is also missing can be
+rejected before cloud fallback, even when a warm delegated request would succeed.
+This compatibility limit requires qualification before release. HTTP credentials
+can still be cached for the caller or a verified origin; request authorization
+does not make the shared credential-cache interface read-only.
