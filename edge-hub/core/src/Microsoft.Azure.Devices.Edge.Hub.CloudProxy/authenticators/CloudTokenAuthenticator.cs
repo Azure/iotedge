@@ -22,12 +22,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
 
         public async Task<bool> AuthenticateAsync(IClientCredentials clientCredentials)
         {
-            if (!(clientCredentials is ITokenCredentials))
+            if (!(clientCredentials is ITokenCredentials) || clientCredentials.AuthChain.HasValue)
             {
                 return false;
             }
 
-            Try<ICloudProxy> cloudProxyTry = await this.connectionManager.CreateCloudConnectionAsync(clientCredentials);
+            Try<ICloudProxy> cloudProxyTry = this.connectionManager is ConnectionManager verifyingConnectionManager
+                ? await verifyingConnectionManager.CreateVerifiedCloudConnectionAsync(clientCredentials)
+                : await this.connectionManager.CreateCloudConnectionAsync(clientCredentials);
             if (cloudProxyTry.Success)
             {
                 Events.AuthenticatedWithIotHub(clientCredentials.Identity);
@@ -43,14 +45,15 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
 
         public Task<bool> ReauthenticateAsync(IClientCredentials clientCredentials)
         {
-            if (!(clientCredentials is ITokenCredentials tokenCredentials))
+            if (!(clientCredentials is ITokenCredentials tokenCredentials) || clientCredentials.AuthChain.HasValue)
             {
                 return Task.FromResult(false);
             }
 
-            // Only check if the token is expired.
+            // Check expiry and require canonical SAS audience matching the requesting identity and hub host.
             bool isAuthenticated = this.TryGetSharedAccessSignature(tokenCredentials.Token, clientCredentials.Identity, out SharedAccessSignature sharedAccessSignature) &&
-                !sharedAccessSignature.IsExpired();
+                !sharedAccessSignature.IsExpired() &&
+                DeviceScopeTokenAuthenticator.TryValidateDirectAudience(sharedAccessSignature.Audience, clientCredentials.Identity, this.iotHubHostName, string.Empty);
 
             Events.ReauthResult(clientCredentials, isAuthenticated);
             return Task.FromResult(isAuthenticated);

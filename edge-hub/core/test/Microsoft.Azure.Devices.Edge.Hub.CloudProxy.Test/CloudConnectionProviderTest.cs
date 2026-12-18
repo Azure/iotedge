@@ -14,6 +14,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
     using Microsoft.Azure.Devices.Edge.Hub.Core.Device;
     using Microsoft.Azure.Devices.Edge.Hub.Core.Identity;
     using Microsoft.Azure.Devices.Edge.Hub.Core.Identity.Service;
+    using Microsoft.Azure.Devices.Edge.Storage;
     using Microsoft.Azure.Devices.Edge.Util;
     using Microsoft.Azure.Devices.Edge.Util.Test.Common;
     using Moq;
@@ -696,6 +697,83 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             }
 
             return deviceClient.Object;
+        }
+
+        [Fact]
+        public async Task ConnectByIdentityRejectsDelegatedCachedCredentialsForDisabledLeafTest()
+        {
+            var leafIdentity = new DeviceIdentity(IotHubHostName, "disabledLeaf");
+            var actorIdentity = new ModuleIdentity(IotHubHostName, "edge1", Constants.EdgeHubModuleId);
+            string actorToken = TokenHelper.CreateSasToken($"{IotHubHostName}/devices/edge1/modules/$edgeHub", DateTime.UtcNow.AddMinutes(30));
+
+            var storeProvider = new StoreProvider(new InMemoryDbStoreProvider());
+            var encryptedStore = new EncryptedStore<string, string>(
+                storeProvider.GetEntityStore<string, string>("tokenCredentials"),
+                new NullEncryptionProvider());
+            var persistedCache = new PersistedTokenCredentialsCache(encryptedStore);
+            await persistedCache.Add(new TokenCredentials(actorIdentity, actorToken, string.Empty, Option.None<string>(), Option.Some("disabledLeaf;edge1"), true));
+
+            var disabledServiceIdentity = new ServiceIdentity(
+                "disabledLeaf",
+                "gen1",
+                new string[0],
+                new ServiceAuthentication(new SymmetricKeyAuthentication("primaryKey", "secondaryKey")),
+                ServiceIdentityStatus.Disabled);
+
+            var deviceScopeIdentitiesCache = new Mock<IDeviceScopeIdentitiesCache>();
+            deviceScopeIdentitiesCache.Setup(d => d.GetServiceIdentity("disabledLeaf"))
+                .ReturnsAsync(Option.Some(disabledServiceIdentity));
+            deviceScopeIdentitiesCache.Setup(d => d.GetAuthChain("disabledLeaf"))
+                .ReturnsAsync(Option.Some("disabledLeaf;edge1"));
+
+            var clientProvider = new Mock<IClientProvider>();
+            var metadataStore = new Mock<IMetadataStore>();
+            metadataStore.Setup(m => m.GetMetadata(It.IsAny<string>())).ReturnsAsync(new ConnectionMetadata("dummy"));
+
+            ICloudConnectionProvider provider = new CloudConnectionProvider(
+                MessageConverterProvider,
+                ConnectionPoolSize,
+                clientProvider.Object,
+                Option.None<UpstreamProtocol>(),
+                TokenProvider,
+                deviceScopeIdentitiesCache.Object,
+                persistedCache,
+                EdgeHubIdentity,
+                TimeSpan.FromMinutes(60),
+                true,
+                TimeSpan.FromSeconds(20),
+                TimeSpan.FromSeconds(50),
+                false,
+                Option.None<IWebProxy>(),
+                metadataStore.Object,
+                scopeAuthenticationOnly: false,
+                trackDeviceState: false,
+                nestedEdgeEnabled: true);
+            provider.BindEdgeHub(Mock.Of<IEdgeHub>());
+
+            // Direct fallback must NOT open an upstream client under the delegated actor identity
+            Try<ICloudConnection> result = await provider.Connect(leafIdentity, null);
+            Assert.False(result.Success);
+            clientProvider.Verify(
+                c => c.Create(It.IsAny<IIdentity>(), It.IsAny<ITokenProvider>(), It.IsAny<ITransportSettings[]>(), It.IsAny<Option<string>>()),
+                Times.Never);
+
+            // Positive control: same-principal direct cached credential still succeeds
+            var directLeaf = new DeviceIdentity(IotHubHostName, "directLeaf");
+            string directToken = TokenHelper.CreateSasToken($"{IotHubHostName}/devices/directLeaf", DateTime.UtcNow.AddMinutes(30));
+            await persistedCache.Add(new TokenCredentials(directLeaf, directToken, string.Empty, Option.None<string>(), Option.None<string>(), false));
+            deviceScopeIdentitiesCache.Setup(d => d.GetServiceIdentity("directLeaf"))
+                .ReturnsAsync(Option.None<ServiceIdentity>());
+            deviceScopeIdentitiesCache.Setup(d => d.GetAuthChain("directLeaf"))
+                .ReturnsAsync(Option.Some("directLeaf"));
+            clientProvider.Setup(dc => dc.Create(It.Is<IIdentity>(i => i.Id == "directLeaf"), It.IsAny<ITokenProvider>(), It.IsAny<ITransportSettings[]>(), Option.None<string>()))
+                .Returns(() => GetMockDeviceClient());
+
+            Try<ICloudConnection> directResult = await provider.Connect(directLeaf, null);
+            Assert.True(directResult.Success);
+            clientProvider.Verify(
+                c => c.Create(It.Is<IIdentity>(i => i.Id == "directLeaf"), It.IsAny<ITokenProvider>(), It.IsAny<ITransportSettings[]>(), Option.None<string>()),
+                Times.Once);
         }
     }
 }

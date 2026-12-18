@@ -212,12 +212,18 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 .Filter(s => s.TryGetValue(subscription, out bool isActive) && isActive)
                 .HasValue;
 
-        public async Task<Try<ICloudProxy>> CreateCloudConnectionAsync(IClientCredentials credentials)
+        public Task<Try<ICloudProxy>> CreateCloudConnectionAsync(IClientCredentials credentials)
+            => this.CreateCloudConnectionInternalAsync(credentials, false);
+
+        public Task<Try<ICloudProxy>> CreateVerifiedCloudConnectionAsync(IClientCredentials credentials)
+            => this.CreateCloudConnectionInternalAsync(credentials, true);
+
+        async Task<Try<ICloudProxy>> CreateCloudConnectionInternalAsync(IClientCredentials credentials, bool requireFreshVerification)
         {
             Preconditions.CheckNotNull(credentials, nameof(credentials));
 
             ConnectedDevice device = this.CreateOrUpdateConnectedDevice(credentials.Identity);
-            Try<ICloudConnection> newCloudConnection = await device.CreateOrUpdateCloudConnection(c => this.CreateOrUpdateCloudConnection(c, credentials));
+            Try<ICloudConnection> newCloudConnection = await device.CreateOrUpdateCloudConnection(c => this.CreateOrUpdateCloudConnection(c, credentials, requireFreshVerification));
             Events.NewCloudConnection(credentials.Identity, newCloudConnection);
             Try<ICloudProxy> cloudProxyTry = GetCloudProxyFromCloudConnection(newCloudConnection, credentials.Identity);
             return cloudProxyTry.Success
@@ -266,7 +272,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             this.DeviceDisconnected?.Invoke(this, device.Identity);
         }
 
-        Task<Try<ICloudConnection>> CreateOrUpdateCloudConnection(ConnectedDevice device, IClientCredentials credentials) =>
+        Task<Try<ICloudConnection>> CreateOrUpdateCloudConnection(ConnectedDevice device, IClientCredentials credentials, bool requireFreshVerification = false) =>
             device.CloudConnection.Map(
                     async c =>
                     {
@@ -282,7 +288,15 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                             }
                             else
                             {
-                                await clientTokenCloudConnection.UpdateTokenAsync(tokenCredentials);
+                                if (requireFreshVerification)
+                                {
+                                    await clientTokenCloudConnection.UpdateTokenWithVerificationAsync(tokenCredentials);
+                                }
+                                else
+                                {
+                                    await clientTokenCloudConnection.UpdateTokenAsync(tokenCredentials);
+                                }
+
                                 return Try.Success(c);
                             }
                         }
