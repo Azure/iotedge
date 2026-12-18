@@ -169,17 +169,13 @@ stages:
                       !*-devel-*.rpm
                       !*.src.rpm
                     TargetFolder: '$(build.artifactstagingdirectory)/aziot-identity'
-                - task: PublishBuildArtifacts@1
-                  displayName: Publish aziot-identity artifacts
-                  inputs:
-                    PathtoPublish: '$(build.artifactstagingdirectory)/aziot-identity'
-                    ArtifactName: 'aziot-identity-$(os.iotedge)-$(arch)'
                 - bash: sudo rm -rf iot-identity-service
                   displayName: Clean up iot-identity-service
                 - script: edgelet/build/linux/package.sh
                   displayName: Create aziot-edge packages
                   env:
                     DOCKER_IMAGE: $(os.container)
+                    IDENTITY_PACKAGE_DIR: $(build.artifactstagingdirectory)/aziot-identity
                 - task: CopyFiles@2
                   displayName: Copy aziot-edge packages to artifact staging
                   inputs:
@@ -190,6 +186,11 @@ stages:
                       *.rpm
                       !*-debugsource-*.rpm
                     TargetFolder: '$(build.artifactstagingdirectory)/iotedged'
+                - task: PublishBuildArtifacts@1
+                  displayName: Publish aziot-identity artifacts
+                  inputs:
+                    PathtoPublish: '$(build.artifactstagingdirectory)/aziot-identity'
+                    ArtifactName: 'aziot-identity-$(os.iotedge)-$(arch)'
                 - task: PublishBuildArtifacts@1
                   displayName: Publish iotedged artifacts
                   inputs:
