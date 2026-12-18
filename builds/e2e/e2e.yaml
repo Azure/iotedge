@@ -344,6 +344,56 @@ jobs:
         sas_uri: '$(sas_uri)'
 
 ################################################################################
+  - job: ubuntu_2604_amd64
+################################################################################
+    displayName: Ubuntu 26.04 amd64
+    dependsOn:
+    - Token
+    - ContainerRegistryCredentials
+    condition: succeeded('Token')
+
+    pool:
+      name: $(pool.linux.name)
+      demands:
+      - ImageOverride -equals agent-aziotedge-ubuntu-26.04-amd64-pilot
+
+    variables:
+      os: linux
+      arch: amd64
+      identityArtifactName: aziot-identity-ubuntu26.04-amd64
+      artifactName: iotedged-ubuntu26.04-amd64
+      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+    timeoutInMinutes: 90
+
+    steps:
+    - template: templates/e2e-setup.yaml
+      parameters:
+        containerRegistryServer: '$(containerRegistryServer)'
+        containerRegistryUsername: '$(containerRegistryUsername)'
+        dpsIdScope: '$(dps.idScope)'
+        eventHubName: '$(eventhub.name)'
+        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+        iotHubHostName: '$(iothub.hostname)'
+        iotHubResourceId: '$(iothub.resourceid)'
+        rootCaCertificate: '$(rootCaCertificate)'
+        rootCaKey: '$(rootCaKey)'
+    - template: templates/e2e-run.yaml
+      parameters:
+        azureSubscription: '$(az.subscription)'
+        containerRegistryPassword: '$(containerRegistryPassword)'
+        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+        rootCaPassword: '$(rootCaPassword)'
+        sas_uri: '$(sas_uri)'
+
+################################################################################
   - job: ubuntu_2404_arm64v8
 ################################################################################
     displayName: Ubuntu 24.04 arm64v8
