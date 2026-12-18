@@ -48,6 +48,11 @@ namespace Microsoft.Azure.Devices.Edge.Test
                 });
             }
 
+            // TODO: Temporarily override the expected aziot-identity-service version until 1.7.0 is listed in
+            // https://aka.ms/azure-iotedge-latest-versions. Until then, the aziot-version check fails because it
+            // can't find any 1.7.x version in the list of supported products.
+            args += " --expected-aziot-version 1.7.0";
+
             string errors_number = string.Empty;
 
             void OnStdout(string o)
