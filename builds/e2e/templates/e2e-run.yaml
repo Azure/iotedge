@@ -5,6 +5,7 @@ parameters:
   rootCaPassword: ''
   sas_uri: ''
   test_type: ''
+  diagnoseRegistryHandoff: false
 
 steps:
 # This E2E test pipeline uses the following filters in order to skip certain tests:
@@ -85,6 +86,29 @@ steps:
       }
 
       echo "Test filter: $filter"
+
+      if ('${{ parameters.diagnoseRegistryHandoff }}' -eq 'true')
+      {
+        if ([string]::IsNullOrWhiteSpace($env:E2E_REGISTRIES__0__PASSWORD) -or
+            $env:E2E_REGISTRIES__0__PASSWORD -match '^\$\(')
+        {
+          throw 'Registry credential missing or unresolved in the Azure CLI task environment before sudo.'
+        }
+        Write-Host 'Registry credential presence: Azure CLI task environment verified.'
+
+        # Match the test's sudo invocation. The fixed shell program reads only its environment.
+        # Reserve 42 for absence so a failed sudo invocation is not evidence of credential loss.
+        sudo --preserve-env /bin/sh -c 'case "$E2E_REGISTRIES__0__PASSWORD" in "\$("*) exit 42;; *[![:space:]]*) exit 0;; *) exit 42;; esac'
+        if ($LASTEXITCODE -eq 42)
+        {
+          throw 'Registry credential missing or unresolved after sudo.'
+        }
+        if ($LASTEXITCODE -ne 0)
+        {
+          throw 'The sudo registry credential probe failed; presence after sudo is unknown.'
+        }
+        Write-Host 'Registry credential presence: sudo environment verified.'
+      }
 
       sudo --preserve-env dotnet test $testFile --no-build --logger 'trx' --filter "$filter"
 

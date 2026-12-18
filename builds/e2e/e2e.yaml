@@ -1,6 +1,12 @@
 trigger: none
 pr: none
 
+parameters:
+- name: diagnoseUbuntu2604RegistryHandoff
+  displayName: Diagnose Ubuntu 26.04 amd64 registry handoff only
+  type: boolean
+  default: false
+
 resources:
   pipelines:
   - pipeline: ci-build
@@ -26,24 +32,26 @@ variables:
 
 jobs:
 
-  - template: templates/e2e-secrets.yaml
-    parameters:
-      azureSubscription: $(az.subscription)
-      keyVaultName: $(kv.name)
+- template: templates/e2e-secrets.yaml
+  parameters:
+    azureSubscription: $(az.subscription)
+    keyVaultName: $(kv.name)
 
-  - job: ContainerRegistryCredentials
-    displayName: 'Get ACR Credentials'
-    pool:
-      name: $(pool.linux.name)
-      demands:
-        - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
-    steps:
-      - template: templates/acr-credentials.yaml
-        parameters:
-          acrName: '$(cr.name)'
-          crossJobVariables: true
-          serviceConnection: '$(az.subscription)'
+- job: ContainerRegistryCredentials
+  displayName: 'Get ACR Credentials'
+  pool:
+    name: $(pool.linux.name)
+    demands:
+      - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
+  steps:
+    - template: templates/acr-credentials.yaml
+      parameters:
+        acrName: '$(cr.name)'
+        crossJobVariables: true
+        serviceConnection: '$(az.subscription)'
 
+# Omit non-target jobs entirely for the single-leg diagnostic.
+- ${{ if not(parameters.diagnoseUbuntu2604RegistryHandoff) }}:
 ################################################################################
   - job: debian_12_amd64
 ################################################################################
@@ -344,55 +352,62 @@ jobs:
         sas_uri: '$(sas_uri)'
 
 ################################################################################
-  - job: ubuntu_2604_amd64
+- job: ubuntu_2604_amd64
 ################################################################################
+  ${{ if eq(parameters.diagnoseUbuntu2604RegistryHandoff, true) }}:
+    displayName: Ubuntu 26.04 amd64 registry handoff diagnostic
+    condition: succeeded()
+  ${{ if not(parameters.diagnoseUbuntu2604RegistryHandoff) }}:
     displayName: Ubuntu 26.04 amd64
-    dependsOn:
-    - Token
-    - ContainerRegistryCredentials
     condition: succeeded('Token')
+  dependsOn:
+  - Token
+  - ContainerRegistryCredentials
 
-    pool:
-      name: $(pool.linux.name)
-      demands:
-      - ImageOverride -equals agent-aziotedge-ubuntu-26.04-amd64-pilot
+  pool:
+    name: $(pool.linux.name)
+    demands:
+    - ImageOverride -equals agent-aziotedge-ubuntu-26.04-amd64-pilot
 
-    variables:
-      os: linux
-      arch: amd64
-      identityArtifactName: aziot-identity-ubuntu26.04-amd64
-      artifactName: iotedged-ubuntu26.04-amd64
-      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
-      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
-      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
-      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
-      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
-      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
-      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
-      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+  variables:
+    os: linux
+    arch: amd64
+    identityArtifactName: aziot-identity-ubuntu26.04-amd64
+    artifactName: iotedged-ubuntu26.04-amd64
+    dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+    rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+    rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+    rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+    sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+    containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+    containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+    containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
 
-    timeoutInMinutes: 90
+  timeoutInMinutes: 90
 
-    steps:
-    - template: templates/e2e-setup.yaml
-      parameters:
-        containerRegistryServer: '$(containerRegistryServer)'
-        containerRegistryUsername: '$(containerRegistryUsername)'
-        dpsIdScope: '$(dps.idScope)'
-        eventHubName: '$(eventhub.name)'
-        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
-        iotHubHostName: '$(iothub.hostname)'
-        iotHubResourceId: '$(iothub.resourceid)'
-        rootCaCertificate: '$(rootCaCertificate)'
-        rootCaKey: '$(rootCaKey)'
-    - template: templates/e2e-run.yaml
-      parameters:
-        azureSubscription: '$(az.subscription)'
-        containerRegistryPassword: '$(containerRegistryPassword)'
-        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
-        rootCaPassword: '$(rootCaPassword)'
-        sas_uri: '$(sas_uri)'
+  steps:
+  - template: templates/e2e-setup.yaml
+    parameters:
+      containerRegistryServer: '$(containerRegistryServer)'
+      containerRegistryUsername: '$(containerRegistryUsername)'
+      dpsIdScope: '$(dps.idScope)'
+      eventHubName: '$(eventhub.name)'
+      eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+      iotHubHostName: '$(iothub.hostname)'
+      iotHubResourceId: '$(iothub.resourceid)'
+      rootCaCertificate: '$(rootCaCertificate)'
+      rootCaKey: '$(rootCaKey)'
+  - template: templates/e2e-run.yaml
+    parameters:
+      ${{ if eq(parameters.diagnoseUbuntu2604RegistryHandoff, true) }}:
+        diagnoseRegistryHandoff: true
+      azureSubscription: '$(az.subscription)'
+      containerRegistryPassword: '$(containerRegistryPassword)'
+      dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+      rootCaPassword: '$(rootCaPassword)'
+      sas_uri: '$(sas_uri)'
 
+- ${{ if not(parameters.diagnoseUbuntu2604RegistryHandoff) }}:
 ################################################################################
   - job: ubuntu_2404_arm64v8
 ################################################################################
