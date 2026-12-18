@@ -8,6 +8,7 @@ parameters:
   iotHubResourceId: 'optional'
   rootCaCertificate: ''
   rootCaKey: ''
+  expectedIdentityVersion: ''
 
 steps:
   - checkout: self
@@ -234,5 +235,12 @@ steps:
         $context['edgeProxy'] = $env:AGENT_PROXYURL
       }
 
+      if ($env:EXPECTED_IDENTITY_VERSION)
+      {
+        $context['expectedIdentityVersion'] = $env:EXPECTED_IDENTITY_VERSION
+      }
+
       $context | ConvertTo-Json | Out-File -Encoding Utf8 '$(binDir)/context.json'
     displayName: Create test arguments file (context.json)
+    env:
+      EXPECTED_IDENTITY_VERSION: ${{ parameters.expectedIdentityVersion }}

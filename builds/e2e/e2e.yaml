@@ -388,6 +388,9 @@ jobs:
   steps:
   - template: templates/e2e-setup.yaml
     parameters:
+      ${{ if eq(parameters.validateUbuntu2604SudoAllowlist, true) }}:
+        # CI 197285420 pairs Edge with the prerelease Identity Service 1.7.0-1 DEB.
+        expectedIdentityVersion: '1.7.0'
       containerRegistryServer: '$(containerRegistryServer)'
       containerRegistryUsername: '$(containerRegistryUsername)'
       dpsIdScope: '$(dps.idScope)'

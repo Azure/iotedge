@@ -89,6 +89,7 @@ namespace Microsoft.Azure.Devices.Edge.Test.Common
             this.EdgeHubImage = Option.Maybe(Get("edgeHubImage"));
             this.EdgeHubSchemaVersion = Option.Maybe(Get("edgeHubSchemaVersion"));
             this.DiagnosticsImage = Option.Maybe(Get("diagnosticsImage"));
+            this.ExpectedIdentityVersion = Option.Maybe(Get("expectedIdentityVersion"));
             this.EventHubName = Get("eventHubName");
             Preconditions.CheckArgument(!string.IsNullOrWhiteSpace(this.EventHubName), $"eventHubName is missing from environment or context.json.");
             this.EventHubNamespace = Get("eventHubFullyQualifiedNamespace");
@@ -149,6 +150,8 @@ namespace Microsoft.Azure.Devices.Edge.Test.Common
         public Option<string> EdgeHubSchemaVersion { get; }
 
         public Option<string> DiagnosticsImage { get; }
+
+        public Option<string> ExpectedIdentityVersion { get; }
 
         public string EventHubName { get; }
 

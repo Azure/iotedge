@@ -23,6 +23,16 @@ namespace Microsoft.Azure.Devices.Edge.Test
                 .DiagnosticsImage.Expect(() => new ArgumentException("Missing diagnostic image"));
 
             string args = $"check --diagnostics-image-name {diagnosticImageName} --verbose";
+            Context.Current.ExpectedIdentityVersion.ForEach(version =>
+            {
+                if (!Version.TryParse(version, out Version parsedVersion) || parsedVersion.Build < 0 || parsedVersion.Revision >= 0)
+                {
+                    throw new ArgumentException("expectedIdentityVersion must be a major.minor.patch version");
+                }
+
+                args += $" --expected-aziot-version {parsedVersion}";
+            });
+
             if (Context.Current.EdgeProxy.HasValue)
             {
                 // When test runs behind proxy, skip MQTT and AMQP checks which legitimately fail
