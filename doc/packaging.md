@@ -1,5 +1,21 @@
 # Packaging
 
+## Package repository overrides
+
+`edgelet/build/linux/package.sh` accepts optional `UBUNTU_ARCHIVE_URI`,
+`UBUNTU_PORTS_URI`, `DEBIAN_ARCHIVE_URI`, and `DEBIAN_SECURITY_URI` environment
+variables. Unset variables preserve the base image's public package sources.
+Set a complete HTTP or HTTPS repository URI, including its repository path.
+`UBUNTU_ARCHIVE_URI` overrides both the Ubuntu archive and security sources;
+ARM cross-builds use `UBUNTU_PORTS_URI` for their target libraries.
+
+The script forwards these inputs into its Docker container and rewrites sources
+after architecture-specific setup, before APT runs. Suites, components,
+architecture restrictions, signing keys, and package signature verification are
+preserved. Overrides do not skip dependency installation or provide an automatic
+fallback when a mirror is unavailable. They do not affect RPM, AzureLinux, or snap
+builds.
+
 ## What's New
 
 The version 1.2 of IoT Edge introduces significant changes to the underlying daemon which has been refactored and renamed (`iotedged` -> `aziot-edged`). Non-Edge specific functionality was separated into a stand-alone package, `aziot-identity-service`, on which the IoT Edge daemon now depends. The term 'service' in the name is in the context of it being a Systemd service. The `aziot-identity-service` package replaces the `libiothsm-std` package previously used. The two new packages together maintain the same design principles and goals as the original IoT Edge security daemon.
