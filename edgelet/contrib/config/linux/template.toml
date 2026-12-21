@@ -44,8 +44,10 @@
 # allow_elevated_docker_permissions = false
 #
 # When elevated Docker permissions are disabled, module-specified HostConfig
-# DeviceCgroupRules, MaskedPaths, and ReadonlyPaths are also removed, so Docker
-# applies its default device rules and masked and read-only paths.
+# CgroupnsMode, DeviceCgroupRules, DeviceRequests, GroupAdd, MaskedPaths,
+# ReadonlyPaths, Runtime, Sysctls, and UTSMode are also removed, so Docker
+# applies its defaults for them. Modules that need GPUs or another container
+# runtime, extra groups, or custom sysctls require elevated permissions.
 #
 # When elevated Docker permissions are disabled, only bind mounts whose host source
 # is this path or one of its descendants are retained. IoT Edge workload sockets and

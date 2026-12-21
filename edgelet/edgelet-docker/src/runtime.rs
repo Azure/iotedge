@@ -1055,7 +1055,7 @@ fn filter_privileged_properties(
 ) {
     // These properties may allow elevation of container privilege.
     // Drop them if allow_elevated_docker_permissions is not set.
-    const DISALLOWED_PROPERTIES: [&str; 10] = [
+    const DISALLOWED_PROPERTIES: [&str; 16] = [
         "Devices",
         "PidMode",
         "NetworkMode",
@@ -1068,6 +1068,12 @@ fn filter_privileged_properties(
         // an empty list unmasks /proc and /sys paths.
         "MaskedPaths",
         "ReadonlyPaths",
+        "CgroupnsMode",
+        "UTSMode",
+        "DeviceRequests",
+        "GroupAdd",
+        "Runtime",
+        "Sysctls",
     ];
 
     if allow_elevated_docker_permissions {
@@ -1526,11 +1532,20 @@ mod tests {
     }
 
     #[test]
-    fn filter_privileged_properties_removes_device_and_path_overrides() {
+    fn filter_privileged_properties_removes_isolation_overrides() {
         let fields = [
             ("DeviceCgroupRules", serde_json::json!(["c 1:3 r"])),
             ("MaskedPaths", serde_json::json!(["/proc/example"])),
             ("ReadonlyPaths", serde_json::json!(["/proc/example"])),
+            ("CgroupnsMode", serde_json::json!("host")),
+            ("UTSMode", serde_json::json!("host")),
+            (
+                "DeviceRequests",
+                serde_json::json!([{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]),
+            ),
+            ("GroupAdd", serde_json::json!(["0"])),
+            ("Runtime", serde_json::json!("example-runtime")),
+            ("Sysctls", serde_json::json!({"net.ipv4.ip_forward": "1"})),
         ];
         // Null keeps Docker's defaults, but an empty list replaces them.
         let cases: [(&str, fn(&serde_json::Value) -> serde_json::Value); 3] = [
