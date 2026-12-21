@@ -20,6 +20,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
             this.CertificateChain = Preconditions.CheckNotNull(certificateChain, nameof(certificateChain));
             this.TrustBundle = Preconditions.CheckNotNull(trustBundle, nameof(trustBundle));
             this.ManifestTrustBundle = manifestTrustBundle;
+            this.LocalEdgeCa = CertificateHelper.GetIssuingCaCertificate(serverCertificate, certificateChain);
         }
 
         public X509Certificate2 ServerCertificate { get; }
@@ -29,6 +30,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
         public IList<X509Certificate2> TrustBundle { get; }
 
         public Option<X509Certificate2> ManifestTrustBundle { get; }
+
+        // The CA that issued the server certificate (the device's Edge CA)
+        public Option<X509Certificate2> LocalEdgeCa { get; }
 
         public static async Task<EdgeHubCertificates> LoadAsync(IConfigurationRoot configuration, ILogger logger)
         {

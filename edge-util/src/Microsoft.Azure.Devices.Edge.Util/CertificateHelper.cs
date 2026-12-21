@@ -17,6 +17,11 @@ namespace Microsoft.Azure.Devices.Edge.Util
 
     public static class CertificateHelper
     {
+        const string ClientAuthOid = "1.3.6.1.5.5.7.3.2";
+        const string AnyExtendedKeyUsageOid = "2.5.29.37.0";
+        const string SubjectAlternativeNameOid = "2.5.29.17";
+        const string WorkloadIdentityUriScheme = "azureiot://";
+
         static Oid oidRsaEncryption = Oid.FromFriendlyName("RSA", OidGroup.All);
         static Oid oidEcPublicKey = Oid.FromFriendlyName("ECC", OidGroup.All);
 
@@ -84,6 +89,12 @@ namespace Microsoft.Azure.Devices.Edge.Util
 
         public static (bool, Option<string>) ValidateCert(X509Certificate2 remoteCertificate, IList<X509Certificate2> remoteCertificateChain, Option<IList<X509Certificate2>> trustedCACerts)
         {
+            (bool result, Option<string> errors, IList<X509Certificate2> _) = ValidateCertAndGetChain(remoteCertificate, remoteCertificateChain, trustedCACerts);
+            return (result, errors);
+        }
+
+        static (bool, Option<string>, IList<X509Certificate2>) ValidateCertAndGetChain(X509Certificate2 remoteCertificate, IList<X509Certificate2> remoteCertificateChain, Option<IList<X509Certificate2>> trustedCACerts)
+        {
             Preconditions.CheckNotNull(remoteCertificate);
             Preconditions.CheckNotNull(remoteCertificateChain);
             Preconditions.CheckNotNull(trustedCACerts);
@@ -91,10 +102,10 @@ namespace Microsoft.Azure.Devices.Edge.Util
             (IList<X509Certificate2> remoteCerts, Option<string> errors) = BuildCertificateList(remoteCertificate, Option.Some(remoteCertificateChain));
             if (errors.HasValue)
             {
-                return (false, errors);
+                return (false, errors, remoteCerts);
             }
 
-            (bool, Option<string>) result = trustedCACerts.Map(
+            (bool, Option<string>, IList<X509Certificate2>) result = trustedCACerts.Map(
                     caList =>
                     {
                         bool match = false;
@@ -110,10 +121,10 @@ namespace Microsoft.Azure.Devices.Edge.Util
                         }
 
                         return match
-                            ? (true, Option.None<string>())
-                            : (false, Option.Some($"Error validating cert with Subject: {remoteCertificate.SubjectName} Thumbprint: {GetSha256Thumbprint(remoteCertificate)}"));
+                            ? (true, Option.None<string>(), remoteCerts)
+                            : (false, Option.Some($"Error validating cert with Subject: {remoteCertificate.SubjectName} Thumbprint: {GetSha256Thumbprint(remoteCertificate)}"), remoteCerts);
                     })
-                .GetOrElse(() => (true, Option.None<string>()));
+                .GetOrElse(() => (true, Option.None<string>(), remoteCerts));
 
             return result;
         }
@@ -168,7 +179,12 @@ namespace Microsoft.Azure.Devices.Edge.Util
             return false;
         }
 
-        public static bool ValidateClientCert(X509Certificate2 certificate, IList<X509Certificate2> certificateChain, Option<IList<X509Certificate2>> trustedCACerts, ILogger logger)
+        public static bool ValidateClientCert(X509Certificate2 certificate, IList<X509Certificate2> certificateChain, Option<IList<X509Certificate2>> trustedCACerts, ILogger logger) =>
+            ValidateClientCert(certificate, certificateChain, trustedCACerts, Option.None<X509Certificate2>(), logger);
+
+        // Validates a downstream device certificate. localEdgeCaCert is the CA that issued this edge
+        // device's own server certificate; a device certificate must not chain through its key.
+        public static bool ValidateClientCert(X509Certificate2 certificate, IList<X509Certificate2> certificateChain, Option<IList<X509Certificate2>> trustedCACerts, Option<X509Certificate2> localEdgeCaCert, ILogger logger)
         {
             Preconditions.CheckNotNull(certificate);
             Preconditions.CheckNotNull(certificateChain);
@@ -185,11 +201,98 @@ namespace Microsoft.Azure.Devices.Edge.Util
                 return false;
             }
 
-            (bool result, Option<string> errors) = ValidateCert(certificate, certificateChain, trustedCACerts);
-            errors.ForEach(v => logger?.LogWarning(v));
+            if (!HasClientAuthUsage(certificate))
+            {
+                logger?.LogWarning($"Certificate with subject: {certificate.Subject} has an extended key usage that does not permit client authentication");
+                return false;
+            }
 
-            return result;
+            if (HasWorkloadIdentityUri(certificate))
+            {
+                logger?.LogWarning($"Certificate with subject: {certificate.Subject} is a module identity certificate and cannot authenticate a device");
+                return false;
+            }
+
+            (bool result, Option<string> errors, IList<X509Certificate2> builtChain) = ValidateCertAndGetChain(certificate, certificateChain, trustedCACerts);
+            errors.ForEach(v => logger?.LogWarning(v));
+            if (!result)
+            {
+                return false;
+            }
+
+            if (localEdgeCaCert.Exists(edgeCa => builtChain.Skip(1).Any(element => HasSamePublicKey(element, edgeCa))))
+            {
+                logger?.LogWarning($"Certificate with subject: {certificate.Subject} was issued by this edge device's CA, which is not permitted for device authentication");
+                return false;
+            }
+
+            return true;
         }
+
+        // Returns the CA certificate that issued the given leaf, taken from the chain that accompanies it.
+        public static Option<X509Certificate2> GetIssuingCaCertificate(X509Certificate2 certificate, IEnumerable<X509Certificate2> chain)
+        {
+            Preconditions.CheckNotNull(certificate);
+            if (chain == null)
+            {
+                return Option.None<X509Certificate2>();
+            }
+
+            IList<X509Certificate2> chainList = chain.Where(c => c != null).ToList();
+            Option<X509Certificate2> first = chainList.FirstOption(c => true);
+            return first.Filter(c => IsIssuerOf(c, certificate))
+                .Else(() => chainList.FirstOption(c => IsIssuerOf(c, certificate)));
+        }
+
+        internal static bool HasClientAuthUsage(X509Certificate2 certificate) =>
+            certificate.Extensions.OfType<X509EnhancedKeyUsageExtension>()
+                .All(eku => eku.EnhancedKeyUsages.Cast<Oid>().Any(oid => oid.Value == ClientAuthOid || oid.Value == AnyExtendedKeyUsageOid));
+
+        internal static bool HasWorkloadIdentityUri(X509Certificate2 certificate)
+        {
+            var uriTag = new Asn1Tag(TagClass.ContextSpecific, 6);
+            foreach (X509Extension extension in certificate.Extensions)
+            {
+                if (extension.Oid?.Value != SubjectAlternativeNameOid)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    AsnReader names = new AsnReader(extension.RawData, AsnEncodingRules.BER).ReadSequence();
+                    while (names.HasData)
+                    {
+                        Asn1Tag tag = names.PeekTag();
+                        if (tag.HasSameClassAndValue(uriTag))
+                        {
+                            string uri = names.ReadCharacterString(UniversalTagNumber.IA5String, uriTag);
+                            if (uri.StartsWith(WorkloadIdentityUriScheme, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return true;
+                            }
+                        }
+                        else
+                        {
+                            names.ReadEncodedValue();
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is AsnContentException || ex is CryptographicException)
+                {
+                    // An unreadable SAN cannot be shown to be free of the marker
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool IsIssuerOf(X509Certificate2 candidate, X509Certificate2 certificate) =>
+            candidate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData);
+
+        static bool HasSamePublicKey(X509Certificate2 a, X509Certificate2 b) =>
+            a.PublicKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(b.PublicKey.ExportSubjectPublicKeyInfo());
 
         public static bool ValidateCertExpiry(X509Certificate2 certificate, ILogger logger)
         {

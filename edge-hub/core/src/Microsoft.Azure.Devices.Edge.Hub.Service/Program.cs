@@ -94,7 +94,12 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
                 SslProtocols sslProtocols = SslProtocolsHelper.Parse(sslProtocolsConfig, DefaultSslProtocols, logger);
                 logger.LogInformation($"Enabling SSL protocols: {sslProtocols.Print()}");
 
-                IDependencyManager dependencyManager = new DependencyManager(configuration, certificates.ServerCertificate, certificates.TrustBundle, certificates.ManifestTrustBundle, sslProtocols);
+                if (!certificates.LocalEdgeCa.HasValue)
+                {
+                    logger.LogWarning("Could not determine the CA that issued the Edge Hub server certificate; downstream device certificates will not be checked against it.");
+                }
+
+                IDependencyManager dependencyManager = new DependencyManager(configuration, certificates.ServerCertificate, certificates.TrustBundle, certificates.ManifestTrustBundle, sslProtocols, certificates.LocalEdgeCa);
                 Hosting hosting = Hosting.Initialize(configuration, certificates.ServerCertificate, dependencyManager, clientCertAuthEnabled, sslProtocols);
                 IContainer container = hosting.Container;
 

@@ -14,16 +14,19 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
     public class DeviceScopeCertificateAuthenticator : DeviceScopeAuthenticator<ICertificateCredentials>
     {
         readonly IList<X509Certificate2> trustBundle;
+        readonly Option<X509Certificate2> localEdgeCa;
 
         public DeviceScopeCertificateAuthenticator(
             IDeviceScopeIdentitiesCache deviceScopeIdentitiesCache,
             IAuthenticator underlyingAuthenticator,
             IList<X509Certificate2> trustBundle,
             bool syncServiceIdentityOnFailure,
-            bool nestedEdgeEnabled = true)
+            bool nestedEdgeEnabled = true,
+            Option<X509Certificate2> localEdgeCa = default)
             : base(deviceScopeIdentitiesCache, underlyingAuthenticator, false, syncServiceIdentityOnFailure, nestedEdgeEnabled)
         {
             this.trustBundle = Preconditions.CheckNotNull(trustBundle, nameof(trustBundle));
+            this.localEdgeCa = localEdgeCa;
         }
 
         // we return true here since a client certificates and its chain will be validated ValidateWithServiceIdentity
@@ -74,6 +77,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
                 certificateCredentials.ClientCertificate,
                 certificateCredentials.ClientCertificateChain,
                 Option.Some(this.trustBundle),
+                this.localEdgeCa,
                 Events.Log))
             {
                 Events.InvalidCertificate(serviceIdentity.Id, certificateCredentials);
