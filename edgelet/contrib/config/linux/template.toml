@@ -477,6 +477,20 @@ allowed_bind_sources = ["/iotedge/storage"]
 # retry = "4%"
 
 # ==============================================================================
+# Module server certificate names
+# ==============================================================================
+#
+# By default, a module can request a server certificate from the workload API
+# only for its own module ID or for this device's hostname. To let a module
+# request other names (for example, a DNS alias or an IP address), list them here
+# by module ID. Names are matched exactly and case-insensitively. Wildcards,
+# the IoT Hub hostname, the parent hostname, and other modules' IDs are always
+# rejected.
+#
+# [server_cert_allowed_names]
+# myModule = ["my-alias.contoso.com", "192.168.1.10"]
+
+# ==============================================================================
 # Image garbage collection
 # ==============================================================================
 #

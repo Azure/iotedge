@@ -27,6 +27,8 @@ pub trait RuntimeSettings {
 
     fn allowed_bind_sources(&self) -> &[std::path::PathBuf];
 
+    fn server_cert_allowed_names(&self) -> &std::collections::BTreeMap<String, Vec<String>>;
+
     fn iotedge_max_requests(&self) -> &IotedgeMaxRequests;
 
     fn agent(&self) -> &module::Settings<Self::ModuleConfig>;
@@ -115,6 +117,11 @@ pub struct Settings<ModuleConfig> {
     #[serde(default, skip_serializing_if = "EdgeCa::is_default")]
     pub edge_ca: EdgeCa,
 
+    /// Additional names, per module ID, that a module may request in a workload
+    /// server certificate. Names are matched exactly (case-insensitive).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub server_cert_allowed_names: std::collections::BTreeMap<String, Vec<String>>,
+
     pub agent: module::Settings<ModuleConfig>,
     pub connect: uri::Connect,
     pub listen: uri::Listen,
@@ -190,6 +197,10 @@ impl<T: Clone> RuntimeSettings for Settings<T> {
 
     fn allowed_bind_sources(&self) -> &[std::path::PathBuf] {
         &self.allowed_bind_sources
+    }
+
+    fn server_cert_allowed_names(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
+        &self.server_cert_allowed_names
     }
 
     fn agent(&self) -> &module::Settings<Self::ModuleConfig> {

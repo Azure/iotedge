@@ -2,6 +2,8 @@
 
 #[derive(Default)]
 pub struct Settings {
+    pub hostname: String,
+
     pub edge_ca_cert: Option<String>,
     pub edge_ca_key: Option<String>,
     pub edge_ca_auto_renew: Option<cert_renewal::AutoRenewConfig>,
@@ -9,10 +11,20 @@ pub struct Settings {
 
     pub trust_bundle: Option<String>,
     pub manifest_trust_bundle: Option<String>,
+
+    pub server_cert_allowed_names: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl edgelet_settings::RuntimeSettings for Settings {
     type ModuleConfig = crate::runtime::Config;
+
+    fn hostname(&self) -> &str {
+        &self.hostname
+    }
+
+    fn server_cert_allowed_names(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
+        &self.server_cert_allowed_names
+    }
 
     fn edge_ca_cert(&self) -> Option<&str> {
         self.edge_ca_cert.as_deref()
@@ -39,10 +51,6 @@ impl edgelet_settings::RuntimeSettings for Settings {
     }
 
     // The functions below aren't used in tests.
-
-    fn hostname(&self) -> &str {
-        unimplemented!()
-    }
 
     fn auto_reprovisioning_mode(&self) -> edgelet_settings::aziot::AutoReprovisioningMode {
         unimplemented!()

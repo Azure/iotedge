@@ -203,6 +203,9 @@ where
         let config = WorkloadConfig {
             hub_name: "test-hub.test.net".to_string(),
             device_id: "test-device".to_string(),
+            hostname: "test-device.test.net".to_string(),
+            parent_hostname: Some("parent-device.test.net".to_string()),
+            server_cert_allowed_names: std::collections::BTreeMap::new(),
             trust_bundle: "test-trust-bundle".to_string(),
             manifest_trust_bundle: "test-manifest-trust-bundle".to_string(),
             edge_ca_cert: "test-ca-cert".to_string(),
@@ -260,6 +263,10 @@ struct WorkloadConfig {
     hub_name: String,
     device_id: String,
 
+    hostname: String,
+    parent_hostname: Option<String>,
+    server_cert_allowed_names: std::collections::BTreeMap<String, Vec<String>>,
+
     trust_bundle: String,
     manifest_trust_bundle: String,
 
@@ -299,9 +306,24 @@ impl WorkloadConfig {
             aziot_certd_config::CertSubject::CommonName(format!("aziot-edge CA {device_id}"))
         });
 
+        // Identity Service reports the parent hostname as the gateway host. When the device
+        // is not nested, the gateway host is the IoT Hub hostname.
+        let parent_hostname = if device_info
+            .gateway_host
+            .eq_ignore_ascii_case(&device_info.hub_name)
+        {
+            None
+        } else {
+            Some(device_info.gateway_host.clone())
+        };
+
         WorkloadConfig {
             hub_name: device_info.hub_name.clone(),
             device_id,
+
+            hostname: settings.hostname().to_string(),
+            parent_hostname,
+            server_cert_allowed_names: settings.server_cert_allowed_names().clone(),
 
             trust_bundle,
             manifest_trust_bundle,
@@ -320,7 +342,7 @@ mod tests {
     fn workload_config_defaults() {
         let device_info = aziot_identity_common::AzureIoTSpec {
             hub_name: "test-hub.test.net".to_string(),
-            gateway_host: "gateway-host.test.net".to_string(),
+            gateway_host: "test-hub.test.net".to_string(),
             device_id: aziot_identity_common::DeviceId("test-device".to_string()),
             module_id: None,
             gen_id: None,
@@ -335,6 +357,10 @@ mod tests {
             super::WorkloadConfig {
                 hub_name: device_info.hub_name,
                 device_id: device_info.device_id.0,
+
+                hostname: String::new(),
+                parent_hostname: None,
+                server_cert_allowed_names: std::collections::BTreeMap::new(),
 
                 trust_bundle: edgelet_settings::TRUST_BUNDLE_ALIAS.to_string(),
                 manifest_trust_bundle: edgelet_settings::MANIFEST_TRUST_BUNDLE_ALIAS.to_string(),
@@ -361,7 +387,13 @@ mod tests {
             auth: None,
         };
 
+        let mut server_cert_allowed_names = std::collections::BTreeMap::new();
+        server_cert_allowed_names
+            .insert("testModule".to_string(), vec!["alias.test.net".to_string()]);
+
         let settings = edgelet_test_utils::Settings {
+            hostname: "test-device.test.net".to_string(),
+            server_cert_allowed_names: server_cert_allowed_names.clone(),
             edge_ca_cert: Some("test-ca-cert".to_string()),
             edge_ca_key: Some("test-ca-key".to_string()),
             edge_ca_auto_renew: None,
@@ -378,6 +410,10 @@ mod tests {
             super::WorkloadConfig {
                 hub_name: device_info.hub_name,
                 device_id: device_info.device_id.0,
+
+                hostname: "test-device.test.net".to_string(),
+                parent_hostname: Some("gateway-host.test.net".to_string()),
+                server_cert_allowed_names,
 
                 trust_bundle: "test-trust-bundle".to_string(),
                 manifest_trust_bundle: "test-manifest-trust-bundle".to_string(),

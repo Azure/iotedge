@@ -216,6 +216,7 @@ async fn execute_inner(
         trust_bundle_cert,
         allow_elevated_docker_permissions,
         allowed_bind_sources,
+        server_cert_allowed_names,
         auto_reprovisioning_mode,
         imported_master_encryption_key,
         additional_info,
@@ -535,6 +536,18 @@ async fn execute_inner(
         std::collections::BTreeMap::new()
     };
 
+    let server_cert_allowed_names = server_cert_allowed_names.unwrap_or_default();
+    for (module_id, names) in &server_cert_allowed_names {
+        for name in names {
+            if name.is_empty() || name.contains('*') {
+                return Err(format!(
+                    "invalid server_cert_allowed_names entry {name:?} for module {module_id}: names must not be empty or contain wildcards"
+                )
+                .into());
+            }
+        }
+    }
+
     let edged_config = edgelet_settings::Settings {
         base: edgelet_settings::base::Settings {
             hostname: identityd_config.hostname.clone(),
@@ -551,6 +564,8 @@ async fn execute_inner(
             allow_elevated_docker_permissions: allow_elevated_docker_permissions.unwrap_or(true),
 
             allowed_bind_sources: allowed_bind_sources.unwrap_or_default(),
+
+            server_cert_allowed_names,
 
             iotedge_max_requests,
 
