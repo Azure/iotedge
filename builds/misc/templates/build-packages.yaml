@@ -63,6 +63,17 @@ parameters:
           - arch: aarch64
             identity: iot-identity-service/packages/ubuntu2404/aarch64
             iotedged: edgelet/target/aarch64-unknown-linux-gnu/release
+      - os:
+          container: mcr.microsoft.com/mirror/docker/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+          identity: ubuntu:26.04
+          iotedge: ubuntu26.04
+        targets:
+          - arch: amd64
+            identity: iot-identity-service/packages/ubuntu2604/amd64
+            iotedged: edgelet/target/release
+          - arch: aarch64
+            identity: iot-identity-service/packages/ubuntu2604/aarch64
+            iotedged: edgelet/target/aarch64-unknown-linux-gnu/release
 
 stages:
 
