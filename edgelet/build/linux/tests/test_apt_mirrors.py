@@ -198,6 +198,75 @@ class PackageMirrorTests(unittest.TestCase):
                 self.assertIn("amd64", text)
 
 
+class AzureLinuxTests(unittest.TestCase):
+    def test_native_ubuntu_sources_are_configured_before_apt(self):
+        for arch in ("amd64", "aarch64"):
+            for overrides in ({}, MIRRORS, {"UBUNTU_ARCHIVE_URI": "file:///invalid"}):
+                with self.subTest(arch=arch, overrides=overrides):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        apt = root / "apt"
+                        apt.mkdir()
+                        source = apt / "sources.list"
+                        uri = ("http://archive.ubuntu.com/ubuntu/" if arch == "amd64"
+                               else "http://ports.ubuntu.com/ubuntu-ports/")
+                        source.write_text(f"deb {uri} jammy main universe\n"
+                                          f"deb {uri} jammy-security main universe\n")
+                        before = source.read_text()
+                        script = root / "package-mariner.sh"
+                        script.write_text((LINUX / script.name).read_text().replace("/etc/apt", str(apt)))
+                        (root / "configure-apt-mirrors.sh").write_text(
+                            (LINUX / "configure-apt-mirrors.sh").read_text().replace("/etc/apt", str(apt))
+                        )
+                        snapshot = root / "snapshot"
+                        env = {k: v for k, v in os.environ.items() if k not in MIRRORS}
+                        env.update(overrides, AZURELINUX_RELEASE="3.0-stable",
+                                   BUILD_REPOSITORY_LOCALPATH=str(root), SNAPSHOT=str(snapshot),
+                                   APT_SOURCE=str(source), ARCH=arch)
+                        result = subprocess.run(
+                            ["bash", "-c", 'apt-get() { cp "$APT_SOURCE" "$SNAPSHOT"; exit 0; }\n'
+                             'export -f apt-get\nexec bash "$1"', "test", str(script)],
+                            env=env, text=True, capture_output=True,
+                        )
+                        if overrides.get("UBUNTU_ARCHIVE_URI") == "file:///invalid":
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("must be an HTTP or HTTPS repository URI", result.stderr)
+                            self.assertFalse(snapshot.exists())
+                            self.assertEqual(source.read_text(), before)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            expected = ("http://ubuntu.example/ubuntu/" if arch == "amd64"
+                                        else "https://ports.example/ubuntu-ports/")
+                            text = snapshot.read_text()
+                            self.assertEqual(text, before.replace(uri, expected) if overrides else before)
+
+    def test_vendoring_uses_project_feed_and_keeps_offline_configuration(self):
+        script = (LINUX / "package-mariner.sh").read_text()
+        recipe = script.split('echo "Vendoring Rust dependencies"\n', 1)[1].split(
+            "# Include license file", 1
+        )[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "project with spaces"
+            config = project / ".cargo/config.toml"
+            config.parent.mkdir(parents=True)
+            original = (LINUX.parents[1] / ".cargo/config.toml").read_text()
+            config.write_text(original)
+            calls = root / "cargo-calls"
+            result = subprocess.run(
+                ["bash", "-euc", 'cargo() { printf "%s\\0" "$@" > "$CARGO_CALLS"; }\n' + recipe],
+                cwd=project, env=dict(os.environ, EDGELET_ROOT=str(project), CARGO_CALLS=str(calls)),
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = calls.read_text().rstrip("\0").split("\0")
+            self.assertIn("--respect-source-config", args)
+            self.assertEqual(Path(args[args.index("--config") + 1]), config)
+            offline = (project / ".cargo/config").read_text()
+            self.assertIn('replace-with = "vendored-sources"', offline)
+            self.assertIn('directory = "vendor"', offline)
+            self.assertEqual(config.read_text(), original)
+
 
 if __name__ == "__main__":
     unittest.main()

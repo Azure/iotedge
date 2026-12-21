@@ -13,8 +13,15 @@ The script forwards these inputs into its Docker container and rewrites sources
 after architecture-specific setup, before APT runs. Suites, components,
 architecture restrictions, signing keys, and package signature verification are
 preserved. Overrides do not skip dependency installation or provide an automatic
-fallback when a mirror is unavailable. They do not affect RPM, AzureLinux, or snap
-builds.
+fallback when a mirror is unavailable. They do not affect Red Hat or snap builds.
+
+For AzureLinux packages, `edgelet/build/linux/package-mariner.sh` applies the same
+overrides before installing Ubuntu build prerequisites. The caller must pass the
+variables into the Ubuntu build container. Native AMD64 sources use
+`UBUNTU_ARCHIVE_URI`; native ARM64 sources use `UBUNTU_PORTS_URI`. This changes the
+Ubuntu build environment, not AzureLinux's RPM repositories. Rust vendoring uses
+the existing `edgelet/.cargo/config.toml` feed configuration before generating the
+offline source configuration.
 
 ## What's New
 
