@@ -1,7 +1,7 @@
 Source: aziot-edge
 Section: admin
 Priority: extra
-Maintainer: Azure IoT Edge Devs
+Maintainer: Azure IoT Edge Devs <edgedevs@microsoft.com>
 Build-Depends: debhelper (>=10)
 Standards-Version: 3.9.6
 Homepage: https://github.com/azure/iotedge
