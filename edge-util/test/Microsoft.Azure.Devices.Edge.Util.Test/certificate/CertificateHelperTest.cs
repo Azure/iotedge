@@ -478,6 +478,139 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Certificate
             Assert.False(CertificateHelper.ValidateClientCert(issuedClientCert, new List<X509Certificate2>() { }, Option.Some(trustedCACerts), Logger.Factory.CreateLogger("something")));
         }
 
+        [Theory]
+        [InlineData("", true)]
+        [InlineData("1.3.6.1.5.5.7.3.2", true)]
+        [InlineData("1.3.6.1.5.5.7.3.1,1.3.6.1.5.5.7.3.2", true)]
+        [InlineData("2.5.29.37.0", true)]
+        [InlineData("1.3.6.1.5.5.7.3.1", false)]
+        [InlineData("1.3.6.1.5.5.7.3.3", false)]
+        public void ValidateClientCertRequiresClientAuthWhenEkuPresent(string ekus, bool expected)
+        {
+            using RSA rootKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var leaf = CreateTestCert("device1", root, null, false, ekus.Split(',', StringSplitOptions.RemoveEmptyEntries));
+
+            Assert.Equal(expected, CertificateHelper.ValidateClientCert(leaf, new List<X509Certificate2> { root }, Option.Some<IList<X509Certificate2>>(new List<X509Certificate2> { root }), Option.None<X509Certificate2>(), null));
+        }
+
+        [Theory]
+        [InlineData("azureiot://hub.azure-devices.net/devices/edge1/modules/m1", false)]
+        [InlineData("AzureIoT://hub.azure-devices.net/devices/edge1/modules/m1", false)]
+        [InlineData("https://example.com/device1", true)]
+        public void ValidateClientCertRejectsWorkloadIdentityUri(string uri, bool expected)
+        {
+            using RSA rootKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var leaf = CreateTestCert("device1", root, null, false, uri: uri);
+
+            Assert.Equal(expected, CertificateHelper.ValidateClientCert(leaf, new List<X509Certificate2> { root }, Option.Some<IList<X509Certificate2>>(new List<X509Certificate2> { root }), Option.None<X509Certificate2>(), null));
+        }
+
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        public void ValidateClientCertRejectsLeafIssuedByLocalEdgeCa(bool checkLocalEdgeCa, bool expected)
+        {
+            using RSA rootKey = RSA.Create(2048);
+            using RSA edgeCaKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var edgeCa = CreateTestCert("EdgeCA", root, edgeCaKey, true);
+            var leaf = CreateTestCert("device1", edgeCa, null, false, new[] { "1.3.6.1.5.5.7.3.2" });
+            Option<X509Certificate2> localEdgeCa = checkLocalEdgeCa ? Option.Some(edgeCa) : Option.None<X509Certificate2>();
+
+            Assert.Equal(expected, CertificateHelper.ValidateClientCert(leaf, new List<X509Certificate2> { edgeCa, root }, Option.Some<IList<X509Certificate2>>(new List<X509Certificate2> { root }), localEdgeCa, null));
+        }
+
+        [Fact]
+        public void ValidateClientCertRejectsLeafIssuedByRenewedLocalEdgeCaKey()
+        {
+            using RSA rootKey = RSA.Create(2048);
+            using RSA edgeCaKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var edgeCa = CreateTestCert("EdgeCA", root, edgeCaKey, true);
+            var renewedEdgeCa = CreateTestCert("EdgeCA renewed", root, edgeCaKey, true);
+            var leaf = CreateTestCert("device1", renewedEdgeCa, null, false);
+
+            Assert.False(CertificateHelper.ValidateClientCert(leaf, new List<X509Certificate2> { renewedEdgeCa, root }, Option.Some<IList<X509Certificate2>>(new List<X509Certificate2> { root }), Option.Some(edgeCa), null));
+        }
+
+        [Fact]
+        public void ValidateClientCertAcceptsLeafFromIntermediateThatAlsoIssuedLocalEdgeCa()
+        {
+            using RSA rootKey = RSA.Create(2048);
+            using RSA intermediateKey = RSA.Create(2048);
+            using RSA edgeCaKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var intermediate = CreateTestCert("Intermediate", root, intermediateKey, true);
+            var edgeCa = CreateTestCert("EdgeCA", intermediate, edgeCaKey, true);
+            var leaf = CreateTestCert("device1", intermediate, null, false, new[] { "1.3.6.1.5.5.7.3.2" });
+
+            Assert.True(CertificateHelper.ValidateClientCert(leaf, new List<X509Certificate2> { intermediate, root }, Option.Some<IList<X509Certificate2>>(new List<X509Certificate2> { root }), Option.Some(edgeCa), null));
+        }
+
+        [Fact]
+        public void GetIssuingCaCertificateFindsIssuerOfServerCert()
+        {
+            using RSA rootKey = RSA.Create(2048);
+            using RSA edgeCaKey = RSA.Create(2048);
+            var root = CreateTestCert("Root", null, rootKey, true);
+            var edgeCa = CreateTestCert("EdgeCA", root, edgeCaKey, true);
+            var serverCert = CreateTestCert("edgehub", edgeCa, null, false, new[] { "1.3.6.1.5.5.7.3.1" });
+
+            Assert.Equal(edgeCa.Thumbprint, CertificateHelper.GetIssuingCaCertificate(serverCert, new List<X509Certificate2> { root, edgeCa }).Map(c => c.Thumbprint).OrDefault());
+            Assert.False(CertificateHelper.GetIssuingCaCertificate(serverCert, new List<X509Certificate2> { root }).HasValue);
+        }
+
+        static readonly DateTimeOffset TestCertNotBefore = DateTimeOffset.UtcNow.AddDays(-2);
+        static readonly DateTimeOffset TestCertNotAfter = DateTimeOffset.UtcNow.AddYears(1);
+
+        static X509Certificate2 CreateTestCert(string name, X509Certificate2 issuer, RSA key, bool isCA, IEnumerable<string> ekus = null, string uri = null)
+        {
+            using RSA ownKey = key == null ? RSA.Create(2048) : null;
+            RSA subjectKey = key ?? ownKey;
+            var request = new CertificateRequest($"CN={name}", subjectKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+            if (isCA)
+            {
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
+            }
+            else
+            {
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            }
+
+            if (ekus != null && ekus.Any())
+            {
+                var oids = new OidCollection();
+                foreach (string eku in ekus)
+                {
+                    oids.Add(new Oid(eku));
+                }
+
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(oids, false));
+            }
+
+            if (uri != null)
+            {
+                var san = new SubjectAlternativeNameBuilder();
+                san.AddUri(new Uri(uri));
+                request.CertificateExtensions.Add(san.Build());
+            }
+
+            if (issuer == null)
+            {
+                return request.CreateSelfSigned(TestCertNotBefore, TestCertNotAfter);
+            }
+
+            request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuer, true, false));
+            byte[] serial = new byte[8];
+            RandomNumberGenerator.Fill(serial);
+            X509Certificate2 cert = request.Create(issuer, TestCertNotBefore, TestCertNotAfter, serial);
+            return isCA ? cert.CopyWithPrivateKey(subjectKey) : cert;
+        }
+
         [Fact]
         public void ValidatesCertificateThumbprintBySha1()
         {

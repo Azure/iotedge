@@ -595,6 +595,60 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             Assert.False(await authenticator.AuthenticateAsync(clientCredentials));
         }
 
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        public async Task AuthenticateAsyncWithDeviceCAX509RejectsLocalEdgeCaIssuedCert(bool issuedByLocalEdgeCa, bool expected)
+        {
+            var notBefore = DateTime.Now.Subtract(TimeSpan.FromDays(2));
+            var notAfter = DateTime.Now.AddYears(1);
+            var caCert = TestCertificateHelper.GenerateSelfSignedCert("MyTestCA", notBefore, notAfter, true);
+            var otherCa = TestCertificateHelper.GenerateSelfSignedCert("OtherEdgeCA", notBefore, notAfter, true);
+            string deviceId = "MyIssuedTestClient";
+            var issuedClientCert = TestCertificateHelper.GenerateCertificate(deviceId, notBefore, notAfter, caCert, false, null, null);
+            IList<X509Certificate2> chain = new List<X509Certificate2>() { caCert };
+            var credentials = Mock.Of<ICertificateCredentials>(
+                c =>
+                    c.Identity == Mock.Of<IDeviceIdentity>(i => i.DeviceId == deviceId && i.Id == deviceId)
+                    && c.AuthenticationType == AuthenticationType.X509Cert
+                    && c.ClientCertificate == issuedClientCert && c.ClientCertificateChain == chain);
+            var serviceIdentity = new ServiceIdentity(deviceId, "1234", new string[0], new ServiceAuthentication(ServiceAuthenticationType.CertificateAuthority), ServiceIdentityStatus.Enabled);
+            var cache = new Mock<IDeviceScopeIdentitiesCache>();
+            cache.Setup(d => d.GetServiceIdentity(deviceId)).ReturnsAsync(Option.Some(serviceIdentity));
+            cache.Setup(d => d.GetAuthChain(deviceId)).ReturnsAsync(Option.Some(deviceId));
+            var authenticator = new DeviceScopeCertificateAuthenticator(cache.Object, UnderlyingAuthenticator, chain, true, true, Option.Some(issuedByLocalEdgeCa ? caCert : otherCa));
+
+            Assert.Equal(expected, await authenticator.AuthenticateAsync(credentials));
+        }
+
+        [Fact]
+        public async Task AuthenticateAsyncWithDeviceThumbprintX509IgnoresLocalEdgeCa()
+        {
+            var notBefore = DateTime.Now.Subtract(TimeSpan.FromDays(2));
+            var notAfter = DateTime.Now.AddYears(1);
+            var caCert = TestCertificateHelper.GenerateSelfSignedCert("MyTestCA", notBefore, notAfter, true);
+            string deviceId = "d1";
+            var issuedClientCert = TestCertificateHelper.GenerateCertificate(deviceId, notBefore, notAfter, caCert, false, null, null);
+            IList<X509Certificate2> chain = new List<X509Certificate2>() { caCert };
+            var credentials = Mock.Of<ICertificateCredentials>(
+                c =>
+                    c.Identity == Mock.Of<IDeviceIdentity>(i => i.DeviceId == deviceId && i.Id == deviceId)
+                    && c.AuthenticationType == AuthenticationType.X509Cert
+                    && c.ClientCertificate == issuedClientCert && c.ClientCertificateChain == chain);
+            var serviceIdentity = new ServiceIdentity(
+                deviceId,
+                "1234",
+                new string[0],
+                new ServiceAuthentication(new X509ThumbprintAuthentication(issuedClientCert.Thumbprint, issuedClientCert.Thumbprint)),
+                ServiceIdentityStatus.Enabled);
+            var cache = new Mock<IDeviceScopeIdentitiesCache>();
+            cache.Setup(d => d.GetServiceIdentity(deviceId)).ReturnsAsync(Option.Some(serviceIdentity));
+            cache.Setup(d => d.GetAuthChain(deviceId)).ReturnsAsync(Option.Some(deviceId));
+            var authenticator = new DeviceScopeCertificateAuthenticator(cache.Object, UnderlyingAuthenticator, chain, true, true, Option.Some(caCert));
+
+            Assert.True(await authenticator.AuthenticateAsync(credentials));
+        }
+
         static string GetKey() => Convert.ToBase64String(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()));
     }
 }

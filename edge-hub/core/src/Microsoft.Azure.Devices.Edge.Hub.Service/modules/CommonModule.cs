@@ -53,6 +53,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
         readonly Option<int> storageMaxOpenFiles;
         readonly Option<StorageLogLevel> storageLogLevel;
         readonly bool nestedEdgeEnabled;
+        readonly Option<X509Certificate2> localEdgeCa;
 
         public CommonModule(
             string productInfo,
@@ -81,7 +82,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
             Option<ulong> storageMaxManifestFileSize,
             Option<int> storageMaxOpenFiles,
             Option<StorageLogLevel> storageLogLevel,
-            bool nestedEdgeEnabled)
+            bool nestedEdgeEnabled,
+            Option<X509Certificate2> localEdgeCa = default)
         {
             this.productInfo = productInfo;
             this.iothubHostName = Preconditions.CheckNonWhiteSpace(iothubHostName, nameof(iothubHostName));
@@ -110,6 +112,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
             this.storageMaxOpenFiles = storageMaxOpenFiles;
             this.storageLogLevel = storageLogLevel;
             this.nestedEdgeEnabled = nestedEdgeEnabled;
+            this.localEdgeCa = localEdgeCa;
         }
 
         protected override void Load(ContainerBuilder builder)
@@ -399,7 +402,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
                         var credentialsCacheTask = c.Resolve<Task<ICredentialsCache>>();
                         // by default regardless of how the authenticationMode, X.509 certificate validation will always be scoped
                         deviceScopeIdentitiesCache = await c.Resolve<Task<IDeviceScopeIdentitiesCache>>();
-                        certificateAuthenticator = new DeviceScopeCertificateAuthenticator(deviceScopeIdentitiesCache, new NullAuthenticator(), this.trustBundle, true, this.nestedEdgeEnabled);
+                        certificateAuthenticator = new DeviceScopeCertificateAuthenticator(deviceScopeIdentitiesCache, new NullAuthenticator(), this.trustBundle, true, this.nestedEdgeEnabled, this.localEdgeCa);
                         switch (this.authenticationMode)
                         {
                             case AuthenticationMode.Cloud:
