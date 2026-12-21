@@ -98,6 +98,60 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Mock.Get(edgeHub).Verify(eh => eh.ProcessDeviceMessageBatch(identity, It.IsAny<IEnumerable<IMessage>>()), Times.Once());
         }
 
+        [Theory]
+        [InlineData("module1")]
+        [InlineData(null)]
+        public async Task ProcessMessageAsync_BindsSenderToIdentityTest(string moduleId)
+        {
+            var edgeHub = Mock.Of<IEdgeHub>();
+            IIdentity identity = new IdentityProvider("iothub").Create("device1", moduleId);
+            var message = new EdgeMessage(new byte[] { }, new Dictionary<string, string>(), new Dictionary<string, string>
+            {
+                [SystemProperties.ConnectionDeviceId] = "otherDevice",
+                [SystemProperties.ConnectionModuleId] = "otherModule"
+            });
+            var deviceListener = new DeviceMessageHandler(identity, edgeHub, Mock.Of<IConnectionManager>(), DefaultMessageAckTimeout, Option.None<string>());
+
+            await deviceListener.ProcessDeviceMessageAsync(message);
+
+            Mock.Get(edgeHub).Verify(eh => eh.ProcessDeviceMessage(identity, message), Times.Once());
+            AssertSender(message, moduleId);
+        }
+
+        [Theory]
+        [InlineData("module1")]
+        [InlineData(null)]
+        public async Task ProcessMessageBatchAsync_BindsSenderToIdentityTest(string moduleId)
+        {
+            var edgeHub = Mock.Of<IEdgeHub>();
+            IIdentity identity = new IdentityProvider("iothub").Create("device1", moduleId);
+            var messages = new List<IMessage>
+            {
+                new EdgeMessage(new byte[] { }, new Dictionary<string, string>(), new Dictionary<string, string> { [SystemProperties.ConnectionDeviceId] = "otherDevice" }),
+                new EdgeMessage(new byte[] { }, new Dictionary<string, string>(), new Dictionary<string, string> { [SystemProperties.ConnectionModuleId] = "otherModule" })
+            };
+            var deviceListener = new DeviceMessageHandler(identity, edgeHub, Mock.Of<IConnectionManager>(), DefaultMessageAckTimeout, Option.None<string>());
+
+            await deviceListener.ProcessDeviceMessageBatchAsync(messages);
+
+            Mock.Get(edgeHub).Verify(eh => eh.ProcessDeviceMessageBatch(identity, It.IsAny<IEnumerable<IMessage>>()), Times.Once());
+            foreach (IMessage message in messages)
+            {
+                AssertSender(message, moduleId);
+            }
+        }
+
+        [Fact]
+        public async Task ProcessMessageAsync_UnsupportedIdentityIsRejectedTest()
+        {
+            var edgeHub = Mock.Of<IEdgeHub>();
+            var deviceListener = new DeviceMessageHandler(Mock.Of<IIdentity>(i => i.Id == "device1"), edgeHub, Mock.Of<IConnectionManager>(), DefaultMessageAckTimeout, Option.None<string>());
+            var message = new EdgeMessage(new byte[] { }, new Dictionary<string, string>(), new Dictionary<string, string>());
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => deviceListener.ProcessDeviceMessageAsync(message));
+            Mock.Get(edgeHub).Verify(eh => eh.ProcessDeviceMessage(It.IsAny<IIdentity>(), It.IsAny<IMessage>()), Times.Never());
+        }
+
         [Fact]
         public async Task ForwardsTwinPatchOperationToTheCloudProxy()
         {
@@ -601,6 +655,19 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             var deviceMessageHandler = new DeviceMessageHandler(identity, edgeHub, connMgr.Object, DefaultMessageAckTimeout, Option.None<string>());
             deviceMessageHandler.BindDeviceProxy(underlyingDeviceProxy.Object);
             return deviceMessageHandler;
+        }
+
+        static void AssertSender(IMessage message, string moduleId)
+        {
+            Assert.Equal("device1", message.SystemProperties[SystemProperties.ConnectionDeviceId]);
+            if (moduleId == null)
+            {
+                Assert.False(message.SystemProperties.ContainsKey(SystemProperties.ConnectionModuleId));
+            }
+            else
+            {
+                Assert.Equal(moduleId, message.SystemProperties[SystemProperties.ConnectionModuleId]);
+            }
         }
     }
 }
