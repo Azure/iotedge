@@ -123,5 +123,93 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             return false;
         }
+
+        public static bool TryParseAuthChain(string authChain, out string[] authChainIds)
+        {
+            authChainIds = Array.Empty<string>();
+
+            if (string.IsNullOrWhiteSpace(authChain))
+            {
+                return false;
+            }
+
+            string[] parts = authChain.Split(';');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                if (string.IsNullOrWhiteSpace(part) || !string.Equals(part, part.Trim(), StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (i == 0)
+                {
+                    string[] targetParts = part.Split('/');
+                    if (targetParts.Length > 2 || targetParts.Any(p => string.IsNullOrWhiteSpace(p) || !string.Equals(p, p.Trim(), StringComparison.Ordinal)))
+                    {
+                        return false;
+                    }
+                }
+                else if (part.Contains('/'))
+                {
+                    // Every entry after the target is an Edge device ID
+                    return false;
+                }
+            }
+
+            authChainIds = parts;
+            return true;
+        }
+
+        public static bool IsSelfEdgeHubAuthChain(string targetId, string[] authChainIds) =>
+            !string.IsNullOrWhiteSpace(targetId)
+            && authChainIds != null
+            && authChainIds.Length == 2
+            && string.Equals(authChainIds[0], targetId, StringComparison.Ordinal)
+            && string.Equals(targetId, $"{authChainIds[1]}/{Constants.EdgeHubModuleId}", StringComparison.Ordinal);
+        // Checks that a client-supplied auth-chain names the identity of the connection as its target.
+        // Returns the actor device ID only for delegated (OnBehalfOf) chains; a missing chain,
+        // a singleton chain or the self-$edgeHub chain is direct authentication.
+        public static bool TryValidateTargetAuthChain(string expectedTargetId, Option<string> authChain, out Option<string> actorDeviceId)
+        {
+            actorDeviceId = Option.None<string>();
+
+            if (string.IsNullOrWhiteSpace(expectedTargetId))
+            {
+                return false;
+            }
+
+            if (!authChain.HasValue)
+            {
+                return true;
+            }
+
+            if (!TryParseAuthChain(authChain.OrDefault(), out string[] authChainIds)
+                || !string.Equals(authChainIds[0], expectedTargetId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (authChainIds.Length > 1 && !IsSelfEdgeHubAuthChain(expectedTargetId, authChainIds))
+            {
+                actorDeviceId = Option.Some(authChainIds[authChainIds.Length - 1]);
+            }
+
+            return true;
+        }
+        // Checks that the actor is a strict ancestor of the target in the authoritative auth-chain.
+        public static bool ValidateDelegatedAuthChain(string actorDeviceId, string targetId, string authoritativeAuthChain)
+        {
+            if (string.IsNullOrWhiteSpace(actorDeviceId)
+                || string.IsNullOrWhiteSpace(targetId)
+                || !TryParseAuthChain(authoritativeAuthChain, out string[] authChainIds)
+                || authChainIds.Length < 2
+                || !string.Equals(authChainIds[0], targetId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return authChainIds.Skip(1).Any(id => string.Equals(id, actorDeviceId, StringComparison.Ordinal));
+        }
     }
 }
