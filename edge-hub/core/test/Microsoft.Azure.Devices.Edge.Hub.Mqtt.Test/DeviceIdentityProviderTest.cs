@@ -141,5 +141,58 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
                 null);
             Assert.Equal(UnauthenticatedDeviceIdentity.Instance, deviceIdentity);
         }
+
+        [Theory]
+        [Unit]
+        [InlineData("leaf1", "leaf1;edge1", true)]
+        [InlineData("edge1/$edgeHub", "edge1/$edgeHub;edge1", true)]
+        [InlineData("leaf1", "leaf1", true)]
+        [InlineData("leaf1", "leaf2;edge1", false)]
+        [InlineData("leaf1", "leaf1/mod1;edge1", false)]
+        [InlineData("leaf1", "leaf1;edge1/$edgeHub", false)]
+        public async Task GetIdentityBindsAuthChainTargetToSessionIdentity(string clientId, string authChain, bool expectAuthenticated)
+        {
+            string iotHubHostName = "foo.azure-devices.net";
+            string sasToken = TokenHelper.CreateSasToken($"{iotHubHostName}/devices/edge1/modules/$edgeHub");
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var deviceIdentityProvider = new DeviceIdentityProvider(authenticator.Object, new MqttUsernameParser(), new ClientCredentialsFactory(new IdentityProvider(iotHubHostName)), Mock.Of<IMetadataStore>(), true);
+            string username = $"127.0.0.1/{clientId}/api-version=2018-06-30&auth-chain={Uri.EscapeDataString(authChain)}";
+
+            IDeviceIdentity deviceIdentity = await deviceIdentityProvider.GetAsync(clientId, username, sasToken, null);
+
+            if (expectAuthenticated)
+            {
+                Assert.Equal(clientId, Assert.IsType<ProtocolGatewayIdentity>(deviceIdentity).Id);
+            }
+            else
+            {
+                Assert.Equal(UnauthenticatedDeviceIdentity.Instance, deviceIdentity);
+                authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+            }
+        }
+
+        [Fact]
+        [Unit]
+        public async Task GetIdentityUsesActorCredentialsOnlyForDelegatedChain()
+        {
+            string iotHubHostName = "foo.azure-devices.net";
+            string sasToken = TokenHelper.CreateSasToken($"{iotHubHostName}/devices/edge1/modules/$edgeHub");
+            var authenticated = new List<IClientCredentials>();
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()))
+                .Callback<IClientCredentials>(c => authenticated.Add(c))
+                .ReturnsAsync(true);
+            var deviceIdentityProvider = new DeviceIdentityProvider(authenticator.Object, new MqttUsernameParser(), new ClientCredentialsFactory(new IdentityProvider(iotHubHostName)), Mock.Of<IMetadataStore>(), true);
+
+            await deviceIdentityProvider.GetAsync("leaf1", $"127.0.0.1/leaf1/api-version=2018-06-30&auth-chain={Uri.EscapeDataString("leaf1;edge1")}", sasToken, null);
+            await deviceIdentityProvider.GetAsync("edge1/$edgeHub", $"127.0.0.1/edge1/$edgeHub/api-version=2018-06-30&auth-chain={Uri.EscapeDataString("edge1/$edgeHub;edge1")}", sasToken, null);
+
+            Assert.Equal(2, authenticated.Count);
+            Assert.Equal("edge1/$edgeHub", authenticated[0].Identity.Id);
+            Assert.Equal("leaf1;edge1", authenticated[0].AuthChain.OrDefault());
+            Assert.Equal("edge1/$edgeHub", authenticated[1].Identity.Id);
+            Assert.False(authenticated[1].AuthChain.HasValue);
+        }
     }
 }

@@ -225,14 +225,83 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp.Test
             (AmqpResponseStatusCode statusCode, string description) = await cbsNode.UpdateCbsToken(validAmqpMessage);
             bool isAuthenticated = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), authChain);
 
-            // Auth again, we should still succeed even with the wrong credentials due to cached auth state
+            // Auth again with an auth-chain that does not target the link identity; the cached auth state must not be reused
             (statusCode, description) = await cbsNode.UpdateCbsToken(validAmqpMessage);
             bool isReauthenticated = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), Option.Some("not;valid;authchain"));
 
             // Assert
             Assert.True(isAuthenticated);
+            Assert.False(isReauthenticated);
             Assert.Equal(AmqpResponseStatusCode.OK, statusCode);
             Assert.Equal(AmqpResponseStatusCode.OK.ToString(), description);
+        }
+
+        [Theory]
+        [InlineData("device2;edge1")]
+        [InlineData("device1/mod1;edge1")]
+        [InlineData("device1;edge1/$edgeHub")]
+        [InlineData("device1;;edge1")]
+        [InlineData("")]
+        public async Task OnBehalfOfAuthRejectsChainNotTargetingLinkIdentityTest(string authChain)
+        {
+            // Arrange
+            var amqpValue = new AmqpValue
+            {
+                Value = TokenHelper.CreateSasToken("edgehubtest1.azure-devices.net/devices/edge1/modules/$edgeHub")
+            };
+            AmqpMessage validAmqpMessage = AmqpMessage.Create(amqpValue);
+            validAmqpMessage.ApplicationProperties.Map[CbsConstants.PutToken.Type] = "azure-devices.net:sastoken";
+            validAmqpMessage.ApplicationProperties.Map[CbsConstants.PutToken.Audience] = "edgehubtest1.azure-devices.net/devices/edge1/modules/$edgeHub";
+            validAmqpMessage.ApplicationProperties.Map[CbsConstants.Operation] = CbsConstants.PutToken.OperationValue;
+
+            var clientCredentialsFactory = new Mock<IClientCredentialsFactory>();
+            clientCredentialsFactory.Setup(i => i.GetWithSasToken(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), true, It.IsAny<Option<string>>(), It.IsAny<Option<string>>()))
+                .Returns(Mock.Of<IClientCredentials>());
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var cbsNode = new CbsNode(clientCredentialsFactory.Object, "edgehubtest1.azure-devices.net", authenticator.Object, new NullCredentialsCache());
+            await cbsNode.UpdateCbsToken(validAmqpMessage);
+
+            // Act
+            bool isAuthenticated = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), Option.Some(authChain));
+
+            // Assert
+            Assert.False(isAuthenticated);
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task SelfEdgeHubChainIsDirectAndChildChainIsDelegatedTest()
+        {
+            // Arrange
+            var amqpValue = new AmqpValue
+            {
+                Value = TokenHelper.CreateSasToken("edgehubtest1.azure-devices.net/devices/edge1/modules/$edgeHub")
+            };
+            AmqpMessage edgeHubTokenMessage = AmqpMessage.Create(amqpValue);
+            edgeHubTokenMessage.ApplicationProperties.Map[CbsConstants.PutToken.Type] = "azure-devices.net:sastoken";
+            edgeHubTokenMessage.ApplicationProperties.Map[CbsConstants.PutToken.Audience] = "edgehubtest1.azure-devices.net/devices/edge1/modules/$edgeHub";
+            edgeHubTokenMessage.ApplicationProperties.Map[CbsConstants.Operation] = CbsConstants.PutToken.OperationValue;
+            Option<string> delegatedChain = Option.Some("edge1/$edgeHub;edge1");
+
+            var clientCredentialsFactory = new Mock<IClientCredentialsFactory>();
+            clientCredentialsFactory.Setup(i => i.GetWithSasToken(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), true, It.IsAny<Option<string>>(), It.IsAny<Option<string>>()))
+                .Returns(Mock.Of<IClientCredentials>());
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var cbsNode = new CbsNode(clientCredentialsFactory.Object, "edgehubtest1.azure-devices.net", authenticator.Object, new NullCredentialsCache());
+            await cbsNode.UpdateCbsToken(edgeHubTokenMessage);
+
+            // Act
+            bool selfAuthenticated = await cbsNode.AuthenticateAsync("edge1/$edgeHub", Option.None<string>(), delegatedChain);
+            bool childAuthenticated = await cbsNode.AuthenticateAsync("child1", Option.None<string>(), Option.Some("child1;edge1"));
+
+            // Assert: the self-$edgeHub chain is direct, the child chain is delegated, and each is authenticated separately
+            Assert.True(selfAuthenticated);
+            Assert.True(childAuthenticated);
+            clientCredentialsFactory.Verify(f => f.GetWithSasToken("edge1", "$edgeHub", It.IsAny<string>(), It.IsAny<string>(), true, It.IsAny<Option<string>>(), Option.None<string>()), Times.Once);
+            clientCredentialsFactory.Verify(f => f.GetWithSasToken("edge1", "$edgeHub", It.IsAny<string>(), It.IsAny<string>(), true, It.IsAny<Option<string>>(), Option.Some("child1;edge1")), Times.Once);
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Exactly(2));
         }
     }
 }

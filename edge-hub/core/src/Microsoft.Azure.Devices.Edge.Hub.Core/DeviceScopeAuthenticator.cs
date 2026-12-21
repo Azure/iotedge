@@ -86,29 +86,52 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 bool isAuthenticated = false;
                 bool valueFound = false;
 
-                // Try to get the actor from the client auth chain, this will only be valid for OnBehalfOf authentication
-                Option<string> onBehalfOfActorDeviceId = AuthChainHelpers.GetActorDeviceId(tCredentials.AuthChain);
-
-                if (this.nestedEdgeEnabled &&
-                    onBehalfOfActorDeviceId.HasValue)
+                if (tCredentials.AuthChain.HasValue)
                 {
-                    // OnBehalfOf means an EdgeHub is trying to use its own auth to
-                    // connect as a child device or module. So if acting EdgeHub is
-                    // different than the target identity, then we know we're
-                    // processing an OnBehalfOf authentication.
-                    (isAuthenticated, valueFound) = await this.AuthenticateWithAuthChain(tCredentials, onBehalfOfActorDeviceId.OrDefault(), syncServiceIdentity);
-                }
-                else
-                {
-                    // Default scenario where the credential is for the target identity
-                    (isAuthenticated, valueFound) = await this.AuthenticateWithServiceIdentity(tCredentials, tCredentials.Identity.Id, syncServiceIdentity);
-
-                    if (!isAuthenticated && this.allowDeviceAuthForModule && tCredentials.Identity is IModuleIdentity moduleIdentity)
+                    if (!AuthChainHelpers.TryParseAuthChain(tCredentials.AuthChain.OrDefault(), out string[] authChainIds))
                     {
-                        // The module could have used the Device key to sign its token
-                        Events.AuthenticatingWithDeviceIdentity(moduleIdentity);
-                        (isAuthenticated, valueFound) = await this.AuthenticateWithServiceIdentity(tCredentials, moduleIdentity.DeviceId, syncServiceIdentity);
+                        Events.InputCredentialsNotValid(tCredentials.Identity);
+                        return (false, false);
                     }
+
+                    if (authChainIds.Length == 1)
+                    {
+                        // A singleton chain is direct authentication. It names either the client itself or,
+                        // for an EdgeHub's own scope requests over HTTP, the EdgeHub's own device.
+                        bool isDirectSingleton = string.Equals(authChainIds[0], tCredentials.Identity.Id, StringComparison.Ordinal)
+                            || (tCredentials.Identity is IModuleIdentity edgeHubIdentity
+                                && string.Equals(edgeHubIdentity.ModuleId, Constants.EdgeHubModuleId, StringComparison.Ordinal)
+                                && string.Equals(authChainIds[0], edgeHubIdentity.DeviceId, StringComparison.Ordinal));
+                        if (!isDirectSingleton)
+                        {
+                            Events.InputCredentialsNotValid(tCredentials.Identity);
+                            return (false, false);
+                        }
+                    }
+                    else if (!AuthChainHelpers.IsSelfEdgeHubAuthChain(tCredentials.Identity.Id, authChainIds))
+                    {
+                        if (!this.nestedEdgeEnabled)
+                        {
+                            Events.InputCredentialsNotValid(tCredentials.Identity);
+                            return (false, false);
+                        }
+
+                        // OnBehalfOf: an EdgeHub uses its own credentials to connect as a
+                        // child device or module. This never falls back to the underlying
+                        // authenticator, so a target that is not in scope is denied.
+                        (isAuthenticated, _) = await this.AuthenticateWithAuthChain(tCredentials, authChainIds[0], authChainIds[authChainIds.Length - 1], syncServiceIdentity);
+                        return (isAuthenticated, false);
+                    }
+                }
+
+                // Default scenario where the credential is for the target identity
+                (isAuthenticated, valueFound) = await this.AuthenticateWithServiceIdentity(tCredentials, tCredentials.Identity.Id, syncServiceIdentity);
+
+                if (!isAuthenticated && this.allowDeviceAuthForModule && tCredentials.Identity is IModuleIdentity moduleIdentity)
+                {
+                    // The module could have used the Device key to sign its token
+                    Events.AuthenticatingWithDeviceIdentity(moduleIdentity);
+                    (isAuthenticated, valueFound) = await this.AuthenticateWithServiceIdentity(tCredentials, moduleIdentity.DeviceId, syncServiceIdentity);
                 }
 
                 // In the return value, the first flag indicates if the authentication succeeded.
@@ -119,15 +142,25 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             catch (Exception e)
             {
                 Events.ErrorAuthenticating(e, tCredentials, reauthenticating);
-                return (false, true);
+                return (false, !IsDelegated(tCredentials));
             }
         }
 
-        async Task<(bool isAuthenticated, bool serviceIdentityFound)> AuthenticateWithAuthChain(T credentials, string actorDeviceId, bool syncServiceIdentity)
+        static bool IsDelegated(T credentials) =>
+            credentials.AuthChain.HasValue
+            && (!AuthChainHelpers.TryParseAuthChain(credentials.AuthChain.OrDefault(), out string[] authChainIds)
+                || (authChainIds.Length > 1 && !AuthChainHelpers.IsSelfEdgeHubAuthChain(credentials.Identity.Id, authChainIds)));
+
+        async Task<(bool isAuthenticated, bool serviceIdentityFound)> AuthenticateWithAuthChain(T credentials, string authTarget, string actorDeviceId, bool syncServiceIdentity)
         {
-            // The auth target is the first element of the authchain
-            Option<string> authTargetOption = AuthChainHelpers.GetAuthTarget(credentials.AuthChain);
-            string authTarget = authTargetOption.Expect(() => new InvalidOperationException("Credentials should always have a valid auth-chain for OnBehalfOf authentication"));
+            // Only the actor's own EdgeHub can act OnBehalfOf a target, and the token
+            // audience is validated against this credential identity.
+            string actorEdgeHubId = actorDeviceId + $"/{Constants.EdgeHubModuleId}";
+            if (!string.Equals(credentials.Identity.Id, actorEdgeHubId, StringComparison.Ordinal))
+            {
+                Events.UnauthorizedAuthChain(actorDeviceId, authTarget, credentials.AuthChain.OrDefault());
+                return (false, true);
+            }
 
             // For nested Edge, we need to check that we have
             // a valid authchain for the target identity
@@ -150,8 +183,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 }
             }
 
-            // Check that the actor is authorized to connect OnBehalfOf of the target
-            if (!AuthChainHelpers.ValidateAuthChain(actorDeviceId, authTarget, authChain.OrDefault()))
+            // Check that the actor is a strict ancestor of the target
+            if (!AuthChainHelpers.ValidateDelegatedAuthChain(actorDeviceId, authTarget, authChain.OrDefault()))
             {
                 // We found the target identity in our cache, but can't proceed with auth
                 Events.UnauthorizedAuthChain(actorDeviceId, authTarget, authChain.OrDefault());
@@ -159,7 +192,6 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
 
             // Check credentials against the acting EdgeHub
-            string actorEdgeHubId = actorDeviceId + $"/{Constants.EdgeHubModuleId}";
             return await this.AuthenticateWithServiceIdentity(credentials, actorEdgeHubId, true);
         }
 

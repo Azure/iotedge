@@ -567,6 +567,97 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             Assert.False(isAuthenticated);
         }
 
+        [Theory]
+        [InlineData("actorEdge")]
+        [InlineData("actorEdge/$edgeHub;actorEdge")]
+        public async Task EdgeHubDirectChainsAuthenticateDirectlyTest(string clientAuthChain)
+        {
+            // A singleton naming the EdgeHub's own device (HTTP scope requests) and the self-$edgeHub chain are direct
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some(clientAuthChain), false);
+
+            Assert.True(await authenticator.AuthenticateAsync(credentials));
+            cache.Verify(c => c.GetAuthChain(It.IsAny<string>()), Times.Never);
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task SingletonChainNamingAnotherIdentityIsRejectedTest()
+        {
+            (DeviceScopeTokenAuthenticator authenticator, _, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some("leaf"));
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OnBehalfOfRequiresActorEdgeHubCredentialTest()
+        {
+            // The credential belongs to otherEdge/$edgeHub, but the chain names actorEdge as the actor
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("otherEdge", Option.Some("leaf;actorEdge"));
+            cache.Setup(c => c.GetAuthChain("leaf")).ReturnsAsync(Option.Some("leaf;actorEdge;otherEdge"));
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OnBehalfOfRequiresStrictAncestorTest()
+        {
+            // An EdgeHub cannot act OnBehalfOf its own bare device
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some("actorEdge;actorEdge"));
+            cache.Setup(c => c.GetAuthChain("actorEdge")).ReturnsAsync(Option.Some("actorEdge;parentEdge"));
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OnBehalfOfOutOfScopeTargetDoesNotFallBackTest()
+        {
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some("leaf;actorEdge"));
+            cache.Setup(c => c.GetAuthChain("leaf")).ReturnsAsync(Option.None<string>());
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            Assert.False(await authenticator.ReauthenticateAsync(credentials));
+            cache.Verify(c => c.RefreshServiceIdentityOnBehalfOf("leaf", "actorEdge"), Times.AtLeastOnce);
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+            underlying.Verify(u => u.ReauthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OnBehalfOfRejectedWhenNestedEdgeDisabledTest()
+        {
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some("leaf;actorEdge"), false);
+            cache.Setup(c => c.GetAuthChain("leaf")).ReturnsAsync(Option.Some("leaf;actorEdge"));
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        static (DeviceScopeTokenAuthenticator, Mock<IDeviceScopeIdentitiesCache>, Mock<IAuthenticator>, ITokenCredentials) SetupActorEdgeHub(string credentialEdgeId, Option<string> clientAuthChain, bool nestedEdgeEnabled = true)
+        {
+            string iothubHostName = "testiothub.azure-devices.net";
+            string key = GetKey();
+            var edgeHubServiceIdentity = new ServiceIdentity(credentialEdgeId, Constants.EdgeHubModuleId, null, new List<string>(), "1234", Enumerable.Empty<string>(), new ServiceAuthentication(new SymmetricKeyAuthentication(key, key)), ServiceIdentityStatus.Enabled);
+            var cache = new Mock<IDeviceScopeIdentitiesCache>();
+            cache.Setup(c => c.GetServiceIdentity(edgeHubServiceIdentity.Id)).ReturnsAsync(Option.Some(edgeHubServiceIdentity));
+            var underlying = new Mock<IAuthenticator>();
+            underlying.Setup(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            underlying.Setup(u => u.ReauthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var authenticator = new DeviceScopeTokenAuthenticator(cache.Object, iothubHostName, "edgehub1", underlying.Object, true, true, nestedEdgeEnabled);
+
+            var identity = Mock.Of<IModuleIdentity>(d => d.DeviceId == credentialEdgeId && d.ModuleId == Constants.EdgeHubModuleId && d.Id == edgeHubServiceIdentity.Id);
+            string token = GetDeviceToken(iothubHostName, credentialEdgeId, Constants.EdgeHubModuleId, key);
+            var credentials = Mock.Of<ITokenCredentials>(t => t.Identity == identity && t.Token == token && t.AuthChain == clientAuthChain);
+            return (authenticator, cache, underlying, credentials);
+        }
+
         [Fact]
         public async Task ValidateUnderlyingAuthenticatorErrorTest()
         {
