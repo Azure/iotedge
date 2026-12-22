@@ -156,10 +156,10 @@ where
 {
     /// Checks whether the calling module may request a server certificate for `name`.
     ///
-    /// Allowed: the caller's own module ID, the device hostname, and names allow-listed
-    /// for the caller. Rejected: wildcards, the IoT Hub and parent hostnames, any other
-    /// deployed module's ID (even if it is the hostname or allow-listed), and everything else.
-    /// Fails closed if the deployed modules can't be listed.
+    /// Allowed: the caller's own module ID, the device hostname (for any module), and names
+    /// allow-listed for the caller. Rejected: wildcards, the IoT Hub and parent hostnames, any
+    /// other deployed module's ID (even if allow-listed), and everything else. Allow-listed
+    /// names fail closed if the deployed modules can't be listed.
     async fn is_allowed_name(
         &self,
         name: &str,
@@ -184,16 +184,20 @@ where
             return Ok(false);
         }
 
-        if !names_match(name, &policy.hostname)
-            && !policy
-                .allowed_names
-                .iter()
-                .any(|allowed| names_match(name, allowed))
+        // Any module may request the device hostname, even if it is also another module's ID.
+        if names_match(name, &policy.hostname) {
+            return Ok(true);
+        }
+
+        if !policy
+            .allowed_names
+            .iter()
+            .any(|allowed| names_match(name, allowed))
         {
             return Ok(false);
         }
 
-        // Neither the hostname nor an allow-listed name may impersonate another module.
+        // An allow-listed name must not impersonate another module.
         let modules = {
             let runtime = self.runtime.lock().await;
 
@@ -481,38 +485,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hostname_does_not_permit_other_module_id() {
-        let modules = vec!["edgeAgent".to_string(), "edgeHub".to_string()];
-
+    async fn hostname_issued_even_if_it_is_another_module_id() {
         for name in ["edgeHub", "EDGEHUB", "edgeHub."] {
             let mut route = test_route_ok!(TEST_PATH);
             route.name_policy.hostname = "edgeHub".to_string();
-            route.runtime.lock().await.modules.clone_from(&modules);
+            route.runtime.lock().await.modules =
+                vec!["edgeAgent".to_string(), "edgeHub".to_string()];
 
-            assert_rejected(route, name).await;
+            assert_issued(route, name).await;
         }
-
-        // The module that owns the ID may still request it.
-        let mut route = test_route_ok!("/modules/$edgeHub/genid/1/certificate/server");
-        route.name_policy.hostname = "edgeHub".to_string();
-        route.runtime.lock().await.modules.clone_from(&modules);
-
-        assert_issued(route, "edgeHub").await;
     }
 
     #[tokio::test]
-    async fn fails_closed_when_modules_cannot_be_listed() {
-        for name in ["alias.test.net", HOSTNAME] {
-            let mut route = test_route_ok!(TEST_PATH);
-            route.name_policy.allowed_names = vec!["alias.test.net".to_string()];
-            {
-                let mut runtime = route.runtime.lock().await;
-                runtime.modules = vec!["runtimeError".to_string()];
-            }
+    async fn allow_list_fails_closed_when_modules_cannot_be_listed() {
+        let mut route = test_route_ok!(TEST_PATH);
+        route.name_policy.allowed_names = vec!["alias.test.net".to_string()];
+        route.runtime.lock().await.modules = vec!["runtimeError".to_string()];
 
-            let err = post_name(route, name).await.unwrap_err();
-            assert_eq!(hyper::StatusCode::INTERNAL_SERVER_ERROR, err.status_code);
-        }
+        let err = post_name(route, "alias.test.net").await.unwrap_err();
+        assert_eq!(hyper::StatusCode::INTERNAL_SERVER_ERROR, err.status_code);
+
+        // Hostname requests don't depend on listing modules.
+        let route = test_route_ok!(TEST_PATH);
+        route.runtime.lock().await.modules = vec!["runtimeError".to_string()];
+
+        assert_issued(route, HOSTNAME).await;
     }
 
     #[tokio::test]
