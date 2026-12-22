@@ -485,7 +485,8 @@ allowed_bind_sources = ["/iotedge/storage"]
 # request other names (for example, a DNS alias or an IP address), list them here
 # by module ID. Names are matched exactly and case-insensitively. Wildcards,
 # the IoT Hub hostname, the parent hostname, and other modules' IDs are always
-# rejected.
+# rejected. For details and migration steps, see
+# https://github.com/Azure/iotedge/blob/main/doc/ServerCertificateNames.md
 #
 # [server_cert_allowed_names]
 # myModule = ["my-alias.contoso.com", "192.168.1.10"]
