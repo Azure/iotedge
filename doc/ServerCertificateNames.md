@@ -14,13 +14,13 @@ Starting with IoT Edge 1.7, `aziot-edged` restricts which names a module can req
 | # | Requested name | Before 1.7 | 1.7 and later |
 |---|---|---|---|
 | 1 | The calling module's own module ID (a leading `$` is ignored) | Issued | Issued |
-| 2 | The device hostname (top-level `hostname` in `/etc/aziot/config.toml`) | Issued | Issued to any module, even if it is also another module's ID |
+| 2 | The device hostname (top-level `hostname` in `/etc/aziot/config.toml`) | Issued | Issued to any module |
 | 3 | A DNS name or IP address listed for the calling module in `[server_cert_allowed_names]` | Issued | Issued |
 | 4 | Any other DNS name or IP address | Issued | **Rejected** |
 | 5 | A wildcard name, for example `*.contoso.com` | Issued | **Rejected**, even if allow-listed |
 | 6 | The IoT Hub hostname | Issued | **Rejected**, even if allow-listed |
 | 7 | The parent device hostname (nested Edge) | Issued | **Rejected**, even if allow-listed |
-| 8 | The module ID of another deployed module, unless it is the device hostname (row 2) | Issued | **Rejected**, even if allow-listed |
+| 8 | The module ID of another deployed module | Issued | **Rejected**, even if allow-listed or equal to the device hostname |
 
 Names are compared case-insensitively, and a trailing dot is ignored. IP addresses are compared as addresses. Every issued certificate also contains the calling module's ID as a subject alternative name, as in earlier releases.
 
@@ -57,7 +57,7 @@ To find affected requests:
 
 * The workload API returns HTTP `403 Forbidden` with the message `requested server certificate name is not allowed for this module`. No certificate or private key is returned.
 * The module receives no certificate. Most modules then fail to start their TLS listener, or retry and restart.
-* If `aziot-edged` can't list the deployed modules while checking an allow-listed name, the request fails with HTTP `500` instead of issuing a certificate. Retry after the container runtime recovers. Requests for the module's own ID or the device hostname don't need the module list.
+* If `aziot-edged` can't list the deployed modules while checking a device-hostname or allow-listed request, the request fails with HTTP `500` instead of issuing a certificate. Retry after the container runtime recovers.
 
 Certificates issued before the upgrade stay valid until they expire. The policy applies to new requests, including renewals and module restarts.
 
