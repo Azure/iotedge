@@ -103,7 +103,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
         /// </summary>
         /// <param name="newTokenCredentials">New token credentials.</param>
         /// <returns>task of ICloudProxy interface.</returns>
-        public async Task<ICloudProxy> UpdateTokenAsync(ITokenCredentials newTokenCredentials)
+        public Task<ICloudProxy> UpdateTokenAsync(ITokenCredentials newTokenCredentials)
+            => this.UpdateTokenInternalAsync(newTokenCredentials, false);
+
+        public Task<ICloudProxy> UpdateTokenWithVerificationAsync(ITokenCredentials newTokenCredentials)
+            => this.UpdateTokenInternalAsync(newTokenCredentials, true);
+
+        async Task<ICloudProxy> UpdateTokenInternalAsync(ITokenCredentials newTokenCredentials, bool requireFreshVerification)
         {
             Preconditions.CheckNotNull(newTokenCredentials, nameof(newTokenCredentials));
 
@@ -115,15 +121,20 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                 this.callbacksEnabled = false;
                 try
                 {
-                    ITokenProvider tokenProvider = new ClientTokenBasedTokenProvider(newTokenCredentials, this);
+                    if (requireFreshVerification && TokenHelper.IsTokenExpired(this.Identity.IotHubHostname, newTokenCredentials.Token))
+                    {
+                        throw new InvalidOperationException($"Token for client {this.Identity.Id} is expired");
+                    }
+
+                    ITokenProvider tokenProvider = new ClientTokenBasedTokenProvider(newTokenCredentials, this, requireFreshVerification);
                     // First check if there is an existing cloud proxy
                     ICloudProxy proxy = await this.CloudProxy.Map(
                             async cp =>
                             {
                                 // If the Identity has a token, and we have a tokenGetter, that means
-                                // the connection is waiting for a new token. So give it the token and
-                                // complete the tokenGetter
-                                if (this.tokenGetter.HasValue)
+                                // the connection is waiting for a new token. Only use the pending-refresh
+                                // handoff when fresh IoT Hub verification is not required.
+                                if (!requireFreshVerification && this.tokenGetter.HasValue)
                                 {
                                     if (TokenHelper.IsTokenExpired(this.Identity.IotHubHostname, newTokenCredentials.Token))
                                     {
@@ -141,15 +152,32 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                                 }
                                 else
                                 {
-                                    // Else this is a new connection for the same device Id. So open a new connection,
-                                    // and if that is successful, close the existing one.
+                                    // Else this is a new connection (or an authentication check requiring fresh cloud
+                                    // verification) for the same device Id. Open a new connection first so IoT Hub
+                                    // verifies the token, and only if that succeeds, cancel any stale token waiter
+                                    // and close the existing proxy.
                                     ICloudProxy newCloudProxy = await this.CreateNewCloudProxyAsync(tokenProvider);
+                                    if (requireFreshVerification)
+                                    {
+                                        this.CancelPendingTokenGetter();
+                                    }
+
                                     await cp.CloseAsync();
                                     return newCloudProxy;
                                 }
                             })
                         // No existing cloud proxy, so just create a new one.
-                        .GetOrElse(() => this.CreateNewCloudProxyAsync(tokenProvider));
+                        .GetOrElse(
+                            async () =>
+                            {
+                                ICloudProxy newCloudProxy = await this.CreateNewCloudProxyAsync(tokenProvider);
+                                if (requireFreshVerification)
+                                {
+                                    this.CancelPendingTokenGetter();
+                                }
+
+                                return newCloudProxy;
+                            });
 
                     // Set Identity only after successfully opening cloud proxy
                     // That way, if a we have one existing connection for a deviceA,
@@ -252,16 +280,31 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
             }
         }
 
+        void CancelPendingTokenGetter()
+        {
+            this.tokenGetter.ForEach(
+                tg =>
+                {
+                    this.tokenGetter = Option.None<TaskCompletionSource<string>>();
+                    tg.TrySetCanceled();
+                });
+        }
+
         class ClientTokenBasedTokenProvider : ITokenProvider
         {
             readonly ClientTokenCloudConnection cloudConnection;
             readonly AsyncLock tokenUpdateLock = new AsyncLock();
             string token;
+            bool presentInitialTokenOnce;
 
-            public ClientTokenBasedTokenProvider(ITokenCredentials tokenCredentials, ClientTokenCloudConnection cloudConnection)
+            public ClientTokenBasedTokenProvider(
+                ITokenCredentials tokenCredentials,
+                ClientTokenCloudConnection cloudConnection,
+                bool presentInitialTokenOnce = false)
             {
                 this.cloudConnection = cloudConnection;
                 this.token = tokenCredentials.Token;
+                this.presentInitialTokenOnce = presentInitialTokenOnce;
             }
 
             public async Task<string> GetTokenAsync(Option<TimeSpan> ttl)
@@ -270,6 +313,17 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                 {
                     try
                     {
+                        if (this.presentInitialTokenOnce)
+                        {
+                            this.presentInitialTokenOnce = false;
+                            if (TokenHelper.IsTokenExpired(this.cloudConnection.Identity.IotHubHostname, this.token))
+                            {
+                                throw new InvalidOperationException($"Token for client {this.cloudConnection.Identity.Id} is expired");
+                            }
+
+                            return this.token;
+                        }
+
                         this.token = await this.cloudConnection.GetNewToken(this.token);
                         return this.token;
                     }
