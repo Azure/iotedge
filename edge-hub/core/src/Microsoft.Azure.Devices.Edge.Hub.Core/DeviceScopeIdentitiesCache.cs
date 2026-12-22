@@ -2,6 +2,7 @@
 namespace Microsoft.Azure.Devices.Edge.Hub.Core
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Linq;
     using System.Threading;
@@ -18,6 +19,10 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
     public sealed class DeviceScopeIdentitiesCache : IDeviceScopeIdentitiesCache
     {
+        // Five Edge gateways plus a leaf or module target (see ServiceIdentityTree).
+        const int MaxAuthChainIds = 6;
+        const int MaxRecoveryCooldownEntries = 1000;
+
         static readonly TimeSpan defaultInitializationRefreshDelay = TimeSpan.FromSeconds(60);
 
         readonly string edgeDeviceId;
@@ -33,13 +38,15 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
         readonly object refreshCacheLock = new object();
         readonly AtomicBoolean isInitialized = new AtomicBoolean(false);
         readonly AsyncLockProvider<string> identityUpdateLocks = new AsyncLockProvider<string>(10);
-        readonly AsyncLock leafParentRefreshLock = new AsyncLock();
+        readonly AsyncLockProvider<string> recoveryLocks = new AsyncLockProvider<string>(10);
+        readonly object recoveryTimesLock = new object();
+        readonly Dictionary<(string Device, string Parent), DateTime> recoveryTimes = new Dictionary<(string, string), DateTime>();
+        readonly ConcurrentDictionary<string, RecoveryState> recoveryStates = new ConcurrentDictionary<string, RecoveryState>(StringComparer.Ordinal);
 
         Task refreshCacheTask;
         DateTime cacheLastRefreshTime;
         Dictionary<string, DateTime> identitiesLastRefreshTime;
-        DateTime leafParentLastRefreshTime = DateTime.MinValue;
-        long actorIdentityVersion;
+        long recoveryVersion;
 
         DeviceScopeIdentitiesCache(
             IServiceIdentityHierarchy serviceIdentityHierarchy,
@@ -182,7 +189,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                     // in rapid succession.
                     this.identitiesLastRefreshTime[refreshTarget] = DateTime.UtcNow;
 
-                    await serviceIdentity.ForEachAsync(this.RefreshLeafParentAsync);
+                    await serviceIdentity.ForEachAsync(this.RefreshLocalGatewayAsync);
 
                     if (invokeServiceIdentitiesUpdated)
                     {
@@ -215,6 +222,60 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             Events.RefreshingAuthChain(authChain);
             string[] ids = AuthChainHelpers.GetAuthChainIds(authChain);
             await this.RefreshServiceIdentities(ids, this.edgeDeviceId);
+        }
+
+        public async Task RefreshMissingAuthChainAsync(string authChain, bool targetIsEdgeDevice = false)
+        {
+            Preconditions.CheckNonWhiteSpace(authChain, nameof(authChain));
+            if (!this.isInitialized.Get())
+            {
+                return;
+            }
+
+            if (!this.TryParseRecoveryAuthChain(authChain, targetIsEdgeDevice, out List<string> ids, out string[] targetParts))
+            {
+                return;
+            }
+
+            string targetId = ids[0];
+            try
+            {
+                // A missing module's response may supply its owner. Defer a separate owner lookup.
+                bool deferOwnerRecoveryToModuleLookup =
+                    targetParts.Length == 2 &&
+                    ids.Count > 1 &&
+                    ids[1] == targetParts[0] &&
+                    !await this.serviceIdentityHierarchy.Contains(targetId);
+
+                Option<ServiceIdentity> currentParent = await this.RecoverAncestorChainAsync(ids, deferOwnerRecoveryToModuleLookup);
+                if (!currentParent.HasValue || targetId == this.edgeDeviceId)
+                {
+                    return;
+                }
+
+                ServiceIdentity lookupParent = currentParent.OrDefault();
+                if (targetIsEdgeDevice)
+                {
+                    await this.RecoverGatewayAsync(targetId, lookupParent.Id, g => g.ParentScopes.Contains(lookupParent.DeviceScope.OrDefault()));
+                }
+                else if (!(await this.serviceIdentityHierarchy.GetAuthChain(targetId)).HasValue)
+                {
+                    await this.RefreshServiceIdentityInternal(targetId, lookupParent.Id, false);
+                    // An upstream gateway can lose the owner while assembling the module response.
+                    if (deferOwnerRecoveryToModuleLookup && await this.serviceIdentityHierarchy.Contains(targetId))
+                    {
+                        await this.RecoverModuleOwnerAsync(targetParts[0], lookupParent);
+                    }
+                }
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                Events.ErrorRefreshingCache(ex, targetId, this.edgeDeviceId);
+            }
+            finally
+            {
+                this.ServiceIdentitiesUpdated?.Invoke(this, await this.GetAllIds());
+            }
         }
 
         public async Task<Option<ServiceIdentity>> GetServiceIdentity(string id)
@@ -312,27 +373,28 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             string[] parts = targetId.Split('/');
             if (parts.Length == 2)
             {
-                long actorVersion = Interlocked.Read(ref this.actorIdentityVersion);
-                (Option<ServiceIdentity> identity, Option<ServiceIdentity> parent) =
-                    await this.serviceProxy.GetServiceIdentity(parts[0], parts[1], onBehalfOfDevice);
-
-                // The module needs its parent in the hierarchy to obtain an auth chain.
-                // Guard local gateway restoration against concurrent updates and removals.
-                await parent.ForEachAsync(
-                    async p =>
+                long? version = await this.BeginRecoveryAsync(parts[0]);
+                try
+                {
+                    (Option<ServiceIdentity> identity, Option<ServiceIdentity> parent) =
+                        await this.serviceProxy.GetServiceIdentity(parts[0], parts[1], onBehalfOfDevice);
+                    if (version.HasValue)
                     {
-                        if (p.Id != this.edgeDeviceId && await this.serviceIdentityHierarchy.Contains(p.Id))
+                        await parent.ForEachAsync(async p =>
                         {
-                            return;
-                        }
+                            if (await this.HandleNewServiceIdentity(p, version))
+                            {
+                                Events.ParentIdentityRestored(p.Id, targetId);
+                            }
+                        });
+                    }
 
-                        long? expectedActorVersion = p.Id == this.edgeDeviceId ? actorVersion : (long?)null;
-                        if (await this.HandleNewServiceIdentity(p, expectedActorVersion))
-                        {
-                            Events.ParentIdentityRestored(p.Id, targetId);
-                        }
-                    });
-                return identity;
+                    return identity;
+                }
+                finally
+                {
+                    await this.EndRecoveryAsync(parts[0], version);
+                }
             }
             else
             {
@@ -340,91 +402,237 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
-        async Task RefreshLeafParentAsync(ServiceIdentity identity)
+        bool TryParseRecoveryAuthChain(string authChain, bool targetIsEdgeDevice, out List<string> ids, out string[] targetParts)
         {
-            if (identity.IsModule || identity.IsEdgeDevice || identity.Id == this.edgeDeviceId ||
-                identity.Status != ServiceIdentityStatus.Enabled || identity.ParentScopes.Count == 0)
+            ids = authChain.Split(';').ToList();
+            targetParts = Array.Empty<string>();
+            if (ids.Count > MaxAuthChainIds || ids.Any(string.IsNullOrWhiteSpace) ||
+                ids.Distinct(StringComparer.Ordinal).Count() != ids.Count ||
+                ids.Skip(1).Any(id => id.Contains('/')) ||
+                (ids.Contains(this.edgeDeviceId) && ids.Last() != this.edgeDeviceId))
+            {
+                return false;
+            }
+
+            if (ids.Last() != this.edgeDeviceId)
+            {
+                ids.Add(this.edgeDeviceId);
+            }
+
+            targetParts = ids[0].Split('/');
+            if (ids.Count > MaxAuthChainIds || targetParts.Length > 2 || targetParts.Any(string.IsNullOrWhiteSpace) ||
+                (targetIsEdgeDevice && targetParts.Length != 1))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        async Task<Option<ServiceIdentity>> RecoverAncestorChainAsync(IList<string> ids, bool deferOwnerRecoveryToModuleLookup)
+        {
+            Option<ServiceIdentity> currentParent = Option.None<ServiceIdentity>();
+            int anchorIndex = ids.Count - 1;
+            for (int i = 1; i < ids.Count; ++i)
+            {
+                Option<ServiceIdentity> candidate = await this.serviceIdentityHierarchy.Get(ids[i]);
+                if (!candidate.HasValue)
+                {
+                    continue;
+                }
+
+                ServiceIdentity identity = candidate.OrDefault();
+                if (identity.Status == ServiceIdentityStatus.Disabled)
+                {
+                    Events.DeviceRecoveryRejected(identity.Id, ids[0], "Cached device is disabled.");
+                    return Option.None<ServiceIdentity>();
+                }
+
+                if (IsEnabledGateway(identity, ids[i]) && (await this.serviceIdentityHierarchy.GetAuthChain(ids[i])).HasValue)
+                {
+                    currentParent = candidate;
+                    anchorIndex = i;
+                    break;
+                }
+            }
+
+            if (!currentParent.HasValue)
+            {
+                currentParent = await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
+            }
+
+            for (int i = anchorIndex - 1; i > 0 && currentParent.HasValue; --i)
+            {
+                if (i == 1 && deferOwnerRecoveryToModuleLookup)
+                {
+                    continue;
+                }
+
+                ServiceIdentity validatedParent = currentParent.OrDefault();
+                // Only the target module's owner may be a non-Edge device.
+                bool isModuleOwner = i == 1 && ids[0].StartsWith(ids[i] + "/", StringComparison.Ordinal);
+                currentParent = isModuleOwner
+                    ? await this.RecoverModuleOwnerAsync(ids[i], validatedParent)
+                    : await this.RecoverGatewayAsync(ids[i], validatedParent.Id, g => g.ParentScopes.Contains(validatedParent.DeviceScope.OrDefault()));
+            }
+
+            return currentParent;
+        }
+
+        async Task RefreshLocalGatewayAsync(ServiceIdentity identity)
+        {
+            if (identity.Id == this.edgeDeviceId || identity.Status != ServiceIdentityStatus.Enabled)
             {
                 return;
             }
 
-            if (await this.serviceIdentityHierarchy.Contains(this.edgeDeviceId))
+            if (await this.serviceIdentityHierarchy.Contains(this.edgeDeviceId) ||
+                (await this.serviceIdentityHierarchy.GetAuthChain(identity.Id)).HasValue)
             {
                 return;
             }
 
-            using (await this.leafParentRefreshLock.LockAsync())
+            await this.RecoverGatewayAsync(this.edgeDeviceId, this.edgeDeviceId, _ => true);
+        }
+
+        Task<Option<ServiceIdentity>> RecoverGatewayAsync(string gatewayId, string parentId, Func<ServiceIdentity, bool> matchesParent) =>
+            this.RecoverDeviceAsync(gatewayId, parentId, g => IsEnabledGateway(g, gatewayId) && matchesParent(g));
+
+        Task<Option<ServiceIdentity>> RecoverModuleOwnerAsync(string ownerId, ServiceIdentity parent) =>
+            this.RecoverDeviceAsync(ownerId, parent.Id, owner =>
+                IsEnabledDevice(owner, ownerId) && owner.ParentScopes.Contains(parent.DeviceScope.OrDefault()));
+
+        async Task<Option<ServiceIdentity>> RecoverDeviceAsync(string deviceId, string parentId, Func<ServiceIdentity, bool> isValidIdentity)
+        {
+            using (await this.recoveryLocks.GetLock(deviceId).LockAsync())
             {
-                if (await this.serviceIdentityHierarchy.Contains(this.edgeDeviceId) ||
-                    (await this.serviceIdentityHierarchy.GetAuthChain(identity.Id)).HasValue)
+                if (!await this.serviceIdentityHierarchy.Contains(deviceId) && this.TryStartRecovery(deviceId, parentId))
+                {
+                    await this.FetchAndCacheMissingDeviceAsync(deviceId, parentId, isValidIdentity);
+                }
+
+                Option<ServiceIdentity> result = (await this.serviceIdentityHierarchy.Get(deviceId)).Filter(isValidIdentity);
+                return (await this.serviceIdentityHierarchy.GetAuthChain(deviceId)).HasValue ? result : Option.None<ServiceIdentity>();
+            }
+        }
+
+        async Task FetchAndCacheMissingDeviceAsync(string deviceId, string parentId, Func<ServiceIdentity, bool> isValidIdentity)
+        {
+            long? version = null;
+            try
+            {
+                version = await this.BeginRecoveryAsync(deviceId);
+                if (!version.HasValue)
                 {
                     return;
                 }
 
-                // Share a cooldown across leaves, including failed and empty parent lookups.
-                if (DateTime.UtcNow - this.leafParentLastRefreshTime <= this.refreshDelay)
+                Events.RefreshingServiceIdentity(deviceId);
+                Option<ServiceIdentity> identity = await this.serviceProxy.GetServiceIdentity(deviceId, parentId);
+                if (!identity.HasValue)
                 {
-                    Events.SkipRefreshServiceIdentity(this.edgeDeviceId, this.leafParentLastRefreshTime, this.refreshDelay);
+                    Events.DeviceRecoveryRejected(deviceId, parentId, "Lookup returned no device identity.");
                     return;
                 }
 
-                long actorVersion = Interlocked.Read(ref this.actorIdentityVersion);
-                try
+                ServiceIdentity device = identity.OrDefault();
+                if (!isValidIdentity(device))
                 {
-                    Events.RefreshingServiceIdentity(this.edgeDeviceId);
-                    Option<ServiceIdentity> parent = await this.serviceProxy.GetServiceIdentity(this.edgeDeviceId, this.edgeDeviceId);
-                    if (!parent.HasValue)
-                    {
-                        Events.GatewayRecoveryRejected(this.edgeDeviceId, identity.Id, "Lookup returned no gateway identity.");
-                        return;
-                    }
-
-                    ServiceIdentity gateway = parent.OrDefault();
-                    string rejectionReason = null;
-                    if (gateway.Id != this.edgeDeviceId)
-                    {
-                        rejectionReason = "Lookup returned a different device ID.";
-                    }
-                    else if (!gateway.IsEdgeDevice)
-                    {
-                        rejectionReason = "Returned identity is not an Edge device.";
-                    }
-                    else if (gateway.Status != ServiceIdentityStatus.Enabled)
-                    {
-                        rejectionReason = "Returned gateway is disabled.";
-                    }
-                    else if (!gateway.DeviceScope.HasValue)
-                    {
-                        rejectionReason = "Returned gateway has no device scope.";
-                    }
-                    else if (!identity.ParentScopes.Contains(gateway.DeviceScope.OrDefault()))
-                    {
-                        rejectionReason = "Returned gateway scope does not match the leaf's parent scopes.";
-                    }
-
-                    if (rejectionReason != null)
-                    {
-                        Events.GatewayRecoveryRejected(this.edgeDeviceId, identity.Id, rejectionReason);
-                        return;
-                    }
-
-                    if (await this.HandleNewServiceIdentity(gateway, actorVersion))
-                    {
-                        Events.GatewayIdentityRestored(gateway.Id, identity.Id);
-                    }
-                    else
-                    {
-                        Events.GatewayRecoveryRejected(this.edgeDeviceId, identity.Id, "Gateway was cached or changed while the lookup was in flight.");
-                    }
+                    Events.DeviceRecoveryRejected(deviceId, parentId, "Lookup did not return an enabled device with the expected ID, scope, and capabilities.");
+                    return;
                 }
-                catch (Exception ex) when (!ex.IsFatal())
+
+                if (await this.HandleNewServiceIdentity(device, version))
                 {
-                    // Keep the validated leaf identity; parent recovery must not turn it into a cache miss.
-                    Events.ErrorRefreshingCache(ex, this.edgeDeviceId, this.edgeDeviceId);
+                    Events.DeviceIdentityRestored(deviceId, parentId);
                 }
-                finally
+                else
                 {
-                    this.leafParentLastRefreshTime = DateTime.UtcNow;
+                    Events.DeviceRecoveryRejected(deviceId, parentId, "Device was cached or changed while the lookup was in flight.");
+                }
+            }
+            catch (Exception ex) when (!ex.IsFatal())
+            {
+                Events.ErrorRefreshingCache(ex, deviceId, parentId);
+            }
+            finally
+            {
+                await this.EndRecoveryAsync(deviceId, version);
+                lock (this.recoveryTimesLock)
+                {
+                    this.recoveryTimes[(deviceId, parentId)] = DateTime.UtcNow;
+                }
+            }
+        }
+
+        static bool IsEnabledDevice(ServiceIdentity identity, string id) =>
+            identity.Id == id && !identity.IsModule && identity.Status == ServiceIdentityStatus.Enabled;
+
+        static bool IsEnabledGateway(ServiceIdentity identity, string id) =>
+            IsEnabledDevice(identity, id) && identity.IsEdgeDevice && identity.DeviceScope.HasValue;
+
+        bool TryStartRecovery(string deviceId, string parentId)
+        {
+            lock (this.recoveryTimesLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                foreach (var key in this.recoveryTimes.Where(entry => now - entry.Value > this.refreshDelay).Select(entry => entry.Key).ToList())
+                {
+                    this.recoveryTimes.Remove(key);
+                }
+
+                if (this.recoveryTimes.TryGetValue((deviceId, parentId), out DateTime lastRefresh))
+                {
+                    Events.SkipRefreshServiceIdentity(deviceId, lastRefresh, this.refreshDelay);
+                    return false;
+                }
+
+                // Bound state derived from untrusted chain hints without evicting active cooldowns.
+                if (this.recoveryTimes.Count >= MaxRecoveryCooldownEntries)
+                {
+                    Events.DeviceRecoveryRejected(deviceId, parentId, $"Device recovery cooldown tracking is at capacity ({MaxRecoveryCooldownEntries} entries).");
+                    return false;
+                }
+
+                this.recoveryTimes[(deviceId, parentId)] = DateTime.MaxValue;
+                return true;
+            }
+        }
+
+        async Task<long?> BeginRecoveryAsync(string id)
+        {
+            using (await this.identityUpdateLocks.GetLock(id).LockAsync())
+            {
+                if (await this.serviceIdentityHierarchy.Contains(id))
+                {
+                    return null;
+                }
+
+                // Competing lookups share a generation; cache mutations invalidate it.
+                if (!this.recoveryStates.TryGetValue(id, out RecoveryState state))
+                {
+                    state = new RecoveryState(Interlocked.Increment(ref this.recoveryVersion));
+                    this.recoveryStates[id] = state;
+                }
+
+                state.ActiveLookups++;
+                return state.Version;
+            }
+        }
+
+        async Task EndRecoveryAsync(string id, long? version)
+        {
+            using (await this.identityUpdateLocks.GetLock(id).LockAsync())
+            {
+                if (version.HasValue &&
+                    this.recoveryStates.TryGetValue(id, out RecoveryState state) &&
+                    state.Version == version.Value)
+                {
+                    state.ActiveLookups--;
+                    if (state.ActiveLookups == 0)
+                    {
+                        this.recoveryStates.TryRemove(id, out _);
+                    }
                 }
             }
         }
@@ -505,6 +713,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 Events.StartingRefreshCycle();
                 var currentCacheIds = new List<string>();
+                bool processingFailed = false;
                 IServiceIdentitiesIterator iterator = this.serviceProxy.GetServiceIdentitiesIterator();
                 while (iterator.HasNext)
                 {
@@ -519,8 +728,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                         catch (Exception e)
                         {
                             Events.ErrorProcessing(serviceIdentity, e);
+                            processingFailed = true;
                         }
                     }
+                }
+
+                bool hasLocalIdentity = currentCacheIds.Contains(this.edgeDeviceId);
+                if (processingFailed || !hasLocalIdentity)
+                {
+                    Events.IncompleteRefresh(this.edgeDeviceId, hasLocalIdentity, processingFailed);
+                    return false;
                 }
 
                 // Diff and update
@@ -565,10 +782,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             {
                 Option<ServiceIdentity> identity = await this.serviceIdentityHierarchy.Get(id);
                 hasValidServiceIdentity = identity.Filter(s => s.Status == ServiceIdentityStatus.Enabled).HasValue;
-                if (id == this.edgeDeviceId)
-                {
-                    Interlocked.Increment(ref this.actorIdentityVersion);
-                }
+                this.recoveryStates.TryRemove(id, out _);
 
                 // Remove the target identity
                 await this.serviceIdentityHierarchy.Remove(id);
@@ -584,28 +798,26 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
-        async Task<bool> HandleNewServiceIdentity(ServiceIdentity serviceIdentity, long? expectedActorVersion = null)
+        async Task<bool> HandleNewServiceIdentity(ServiceIdentity serviceIdentity, long? expectedRecoveryVersion = null)
         {
             Option<ServiceIdentity> existing;
             bool hasChanged;
             using (await this.identityUpdateLocks.GetLock(serviceIdentity.Id).LockAsync())
             {
                 existing = await this.serviceIdentityHierarchy.Get(serviceIdentity.Id);
-                // A delayed recovery must not undo a gateway update or removal.
-                if (expectedActorVersion.HasValue &&
-                    (existing.HasValue || expectedActorVersion.Value != this.actorIdentityVersion))
+                // A delayed recovery must not undo a device update or removal.
+                if (expectedRecoveryVersion.HasValue &&
+                    (existing.HasValue ||
+                     !this.recoveryStates.TryGetValue(serviceIdentity.Id, out RecoveryState state) ||
+                     state.Version != expectedRecoveryVersion.Value))
                 {
                     return false;
                 }
 
+                this.recoveryStates.TryRemove(serviceIdentity.Id, out _);
                 hasChanged = await this.serviceIdentityHierarchy.AddOrUpdate(serviceIdentity);
                 if (hasChanged)
                 {
-                    if (serviceIdentity.Id == this.edgeDeviceId)
-                    {
-                        Interlocked.Increment(ref this.actorIdentityVersion);
-                    }
-
                     Events.AddInScope(serviceIdentity.Id);
                     await this.store.Save(serviceIdentity.Id, new StoredServiceIdentity(serviceIdentity));
                 }
@@ -617,6 +829,18 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
 
             return hasChanged;
+        }
+
+        sealed class RecoveryState
+        {
+            public RecoveryState(long version)
+            {
+                this.Version = version;
+            }
+
+            public long Version { get; }
+
+            public int ActiveLookups { get; set; }
         }
 
         internal class ServiceIdentityStore : IDisposable
@@ -748,8 +972,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
                 VerifyServiceIdentity,
                 RetryCycle,
                 ParentIdentityRestored,
-                GatewayIdentityRestored,
-                GatewayRecoveryRejected,
+                DeviceIdentityRestored,
+                DeviceRecoveryRejected,
+                IncompleteRefresh,
             }
 
             public static void Created() =>
@@ -763,6 +988,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
 
             public static void StartingRefreshCycle() =>
                 Log.LogInformation((int)EventIds.StartingCycle, "Starting refresh of device scope identities cache");
+
+            public static void IncompleteRefresh(string edgeDeviceId, bool hasLocalIdentity, bool processingFailed) =>
+                Log.LogWarning((int)EventIds.IncompleteRefresh, $"Skipping cache removals after incomplete device scope refresh. Local Edge device '{edgeDeviceId}' present: {hasLocalIdentity}; identity processing failed: {processingFailed}.");
 
             public static void RetryRefreshCycle(TimeSpan refreshRate) =>
                Log.LogInformation((int)EventIds.RetryCycle, $"Retry refreshing device scope identities cache. Waiting for {refreshRate.TotalSeconds} seconds.");
@@ -806,11 +1034,11 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             public static void ParentIdentityRestored(string parentId, string moduleId) =>
                 Log.LogInformation((int)EventIds.ParentIdentityRestored, $"Restored missing parent identity '{parentId}' during module identity lookup for '{moduleId}'.");
 
-            public static void GatewayIdentityRestored(string gatewayId, string identityId) =>
-                Log.LogInformation((int)EventIds.GatewayIdentityRestored, $"Recovered missing gateway identity '{gatewayId}' while refreshing '{identityId}'.");
+            public static void DeviceIdentityRestored(string deviceId, string identityId) =>
+                Log.LogInformation((int)EventIds.DeviceIdentityRestored, $"Recovered missing device identity '{deviceId}' while refreshing '{identityId}'.");
 
-            public static void GatewayRecoveryRejected(string gatewayId, string identityId, string reason) =>
-                Log.LogInformation((int)EventIds.GatewayRecoveryRejected, $"Gateway recovery for '{gatewayId}' while refreshing '{identityId}' was rejected: {reason}");
+            public static void DeviceRecoveryRejected(string deviceId, string identityId, string reason) =>
+                Log.LogInformation((int)EventIds.DeviceRecoveryRejected, $"Device recovery for '{deviceId}' while refreshing '{identityId}' was rejected: {reason}");
 
             public static void GettingServiceIdentity(string id) =>
                 Log.LogDebug((int)EventIds.GettingServiceIdentity, $"Getting service identity for {id}");
