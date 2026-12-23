@@ -1,6 +1,12 @@
 trigger: none
 pr: none
 
+parameters:
+- name: ubuntu2604Smoke
+  type: string
+  default: 'off'
+  values: ['off', amd64, arm64]
+
 resources:
   pipelines:
   - pipeline: ci-build
@@ -26,24 +32,25 @@ variables:
 
 jobs:
 
-  - template: templates/e2e-secrets.yaml
-    parameters:
-      azureSubscription: $(az.subscription)
-      keyVaultName: $(kv.name)
+- template: templates/e2e-secrets.yaml
+  parameters:
+    azureSubscription: $(az.subscription)
+    keyVaultName: $(kv.name)
 
-  - job: ContainerRegistryCredentials
-    displayName: 'Get ACR Credentials'
-    pool:
-      name: $(pool.linux.name)
-      demands:
-        - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
-    steps:
-      - template: templates/acr-credentials.yaml
-        parameters:
-          acrName: '$(cr.name)'
-          crossJobVariables: true
-          serviceConnection: '$(az.subscription)'
+- job: ContainerRegistryCredentials
+  displayName: 'Get ACR Credentials'
+  pool:
+    name: $(pool.linux.name)
+    demands:
+      - ImageOverride -equals agent-aziotedge-ubuntu-22.04-msmoby
+  steps:
+    - template: templates/acr-credentials.yaml
+      parameters:
+        acrName: '$(cr.name)'
+        crossJobVariables: true
+        serviceConnection: '$(az.subscription)'
 
+- ${{ if eq(parameters.ubuntu2604Smoke, 'off') }}:
 ################################################################################
   - job: debian_12_amd64
 ################################################################################
@@ -702,6 +709,134 @@ jobs:
         rootCaKey: '$(rootCaKey)'
     - template: templates/e2e-run.yaml
       parameters:
+        azureSubscription: '$(az.subscription)'
+        containerRegistryPassword: '$(containerRegistryPassword)'
+        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+        rootCaPassword: '$(rootCaPassword)'
+        sas_uri: '$(sas_uri)'
+
+# Engineering only. Verify queue mapping, monitoring and network access before use.
+# ARM64 targets the isolated 1ES image.
+- ${{ if eq(parameters.ubuntu2604Smoke, 'amd64') }}:
+  - job: ubuntu_2604_amd64_smoke
+    displayName: Ubuntu Server 26.04 amd64 TempSensor smoke
+    dependsOn:
+    - Token
+    - ContainerRegistryCredentials
+    condition: and(succeeded(), eq(dependencies.Token.result, 'Succeeded'), eq(dependencies.ContainerRegistryCredentials.result, 'Succeeded'))
+    pool:
+      name: Azure-IoT-Edge-2604-amd64-Pilot
+      demands:
+      - ImageOverride -equals agent-aziotedge-ubuntu-26.04-msmoby
+
+    variables:
+      os: linux
+      minimal: true
+      arch: amd64
+      identityArtifactName: aziot-identity-ubuntu26.04-amd64
+      artifactName: iotedged-ubuntu26.04-amd64
+      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+    timeoutInMinutes: 90
+
+    steps:
+    - bash: |
+        set -euo pipefail
+        . /etc/os-release
+        test "$ID" = ubuntu
+        test "$VERSION_ID" = 26.04
+        test "$(uname -m)" = x86_64
+        test "$(dpkg --print-architecture)" = amd64
+        test "$(ps -p 1 -o comm=)" = systemd
+        systemctl is-active --quiet docker
+        systemctl is-active --quiet containerd
+        command -v dotnet >/dev/null
+        command -v pwsh >/dev/null
+        command -v az >/dev/null
+      displayName: Verify Ubuntu 26.04 amd64, services and tools
+    - template: templates/e2e-setup.yaml
+      parameters:
+        containerRegistryServer: '$(containerRegistryServer)'
+        containerRegistryUsername: '$(containerRegistryUsername)'
+        dpsIdScope: '$(dps.idScope)'
+        eventHubName: '$(eventhub.name)'
+        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+        iotHubHostName: '$(iothub.hostname)'
+        iotHubResourceId: '$(iothub.resourceid)'
+        rootCaCertificate: '$(rootCaCertificate)'
+        rootCaKey: '$(rootCaKey)'
+    - template: templates/e2e-run.yaml
+      parameters:
+        preserveTestEnvironmentByName: true
+        azureSubscription: '$(az.subscription)'
+        containerRegistryPassword: '$(containerRegistryPassword)'
+        dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
+        rootCaPassword: '$(rootCaPassword)'
+        sas_uri: '$(sas_uri)'
+
+- ${{ if eq(parameters.ubuntu2604Smoke, 'arm64') }}:
+  - job: ubuntu_2604_arm64_smoke
+    displayName: Ubuntu Server 26.04 arm64 TempSensor smoke
+    dependsOn:
+    - Token
+    - ContainerRegistryCredentials
+    condition: and(succeeded(), eq(dependencies.Token.result, 'Succeeded'), eq(dependencies.ContainerRegistryCredentials.result, 'Succeeded'))
+    pool:
+      name: Azure-IoT-Edge-2604-arm64-Pilot
+      demands:
+      - ImageOverride -equals agent-aziotedge-ubuntu-26.04-arm64-msmoby
+
+    variables:
+      os: linux
+      minimal: true
+      arch: arm64v8
+      identityArtifactName: aziot-identity-ubuntu26.04-aarch64
+      artifactName: iotedged-ubuntu26.04-aarch64
+      dpsGroupKeySymmetric: $[ dependencies.Token.outputs['secrets.dpsGroupKeySymmetric'] ]
+      rootCaCertificate: $[ dependencies.Token.outputs['secrets.rootCaCertificate'] ]
+      rootCaKey: $[ dependencies.Token.outputs['secrets.rootCaKey'] ]
+      rootCaPassword: $[ dependencies.Token.outputs['secrets.rootCaPassword'] ]
+      sas_uri: $[ dependencies.Token.outputs['generate.sas_uri'] ]
+      containerRegistryServer: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrServer'] ]
+      containerRegistryUsername: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrUsername'] ]
+      containerRegistryPassword: $[ dependencies.ContainerRegistryCredentials.outputs['acrgen.acrPassword'] ]
+
+    steps:
+    - bash: |
+        set -euo pipefail
+        . /etc/os-release
+        test "$ID" = ubuntu
+        test "$VERSION_ID" = 26.04
+        test "$(uname -m)" = aarch64
+        test "$(dpkg --print-architecture)" = arm64
+        test "$(ps -p 1 -o comm=)" = systemd
+        systemctl is-active --quiet docker
+        systemctl is-active --quiet containerd
+        command -v dotnet >/dev/null
+        command -v pwsh >/dev/null
+        command -v az >/dev/null
+      displayName: Verify Ubuntu 26.04 arm64, services and tools
+    - template: templates/e2e-setup.yaml
+      parameters:
+        containerRegistryServer: '$(containerRegistryServer)'
+        containerRegistryUsername: '$(containerRegistryUsername)'
+        dpsIdScope: '$(dps.idScope)'
+        eventHubName: '$(eventhub.name)'
+        eventHubFullyQualifiedNamespace: '$(eventhub.namespace.fqdn)'
+        iotHubHostName: '$(iothub.hostname)'
+        iotHubResourceId: '$(iothub.resourceid)'
+        rootCaCertificate: '$(rootCaCertificate)'
+        rootCaKey: '$(rootCaKey)'
+    - template: templates/e2e-run.yaml
+      parameters:
+        preserveTestEnvironmentByName: true
         azureSubscription: '$(az.subscription)'
         containerRegistryPassword: '$(containerRegistryPassword)'
         dpsGroupKeySymmetric: '$(dpsGroupKeySymmetric)'
