@@ -45,13 +45,17 @@
 		"name": "[parameters('ip_addr_name')]",
 		"apiVersion": "2020-05-01",
 		"sku": {
-			"name": "Basic",
+			"name": "Standard",
 			"tier": "Regional"
 		},
 		"location": "[resourceGroup().location]",
 		"properties": {
 			"publicIPAddressVersion": "IPv4",
-			"publicIPAllocationMethod": "Dynamic"
+			"publicIPAllocationMethod": "Static",
+			"ipTags": [{
+				"ipTagType": "FirstPartyUsage",
+				"tag": "/NonProd"
+			}]
 		},
 		"dependsOn": []
 	}, {
