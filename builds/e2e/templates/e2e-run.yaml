@@ -5,6 +5,7 @@ parameters:
   rootCaPassword: ''
   sas_uri: ''
   test_type: ''
+  preserveTestEnvironmentByName: false
 
 steps:
 # This E2E test pipeline uses the following filters in order to skip certain tests:
@@ -86,7 +87,14 @@ steps:
 
       echo "Test filter: $filter"
 
-      sudo --preserve-env dotnet test $testFile --no-build --logger 'trx' --filter "$filter"
+      $sudoEnvironment = '--preserve-env'
+      if ('${{ parameters.preserveTestEnvironmentByName }}' -eq 'true')
+      {
+        # sudo-rs ignores blanket preservation. Keep only the test input variables
+        # above and AzureCLI@2's task-local login context for AzureCliCredential.
+        $sudoEnvironment = '--preserve-env=E2E_DPS_GROUP_KEY,E2E_REGISTRIES__0__PASSWORD,E2E_ROOT_CA_PASSWORD,E2E_BLOB_STORE_SAS,no_proxy,AZURE_CONFIG_DIR'
+      }
+      sudo $sudoEnvironment dotnet test $testFile --no-build --logger 'trx' --filter "$filter"
 
 - task: PublishTestResults@2
   displayName: Publish test results
