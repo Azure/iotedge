@@ -946,7 +946,7 @@ jobs:
     - ContainerRegistryCredentials
     condition: and(succeeded(), eq(dependencies.Token.result, 'Succeeded'), eq(dependencies.ContainerRegistryCredentials.result, 'Succeeded'))
     pool:
-      name: Azure-IoT-Edge-2604-amd64-Pilot
+      name: $(pool.linux.name)
       demands:
       - ImageOverride -equals agent-aziotedge-ubuntu-26.04-msmoby
 
@@ -1008,7 +1008,7 @@ jobs:
     - ContainerRegistryCredentials
     condition: and(succeeded(), eq(dependencies.Token.result, 'Succeeded'), eq(dependencies.ContainerRegistryCredentials.result, 'Succeeded'))
     pool:
-      name: Azure-IoT-Edge-2604-arm64-Pilot
+      name: $(pool.linux.arm.name)
       demands:
       - ImageOverride -equals agent-aziotedge-ubuntu-26.04-arm64-msmoby
 
