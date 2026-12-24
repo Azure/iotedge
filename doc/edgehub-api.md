@@ -109,6 +109,8 @@ Twins and C2D messages can deliver data to a device or module, but they are limi
 
 A direct method call can deliver a payload, which is in json format and can be up to 128KB. Then the device/module needs to respond immediately (meaning between a configurable 5-300 second interval). The response also can deliver some data up to 128KB.
 
+Calls from modules through the Edge Hub HTTP API cannot target the `$edgeAgent` or `$edgeHub` system modules, including on downstream devices. Use IoT Hub to invoke runtime management methods.
+
 Just like in the case of C2D messages, Edge Hub relays the messaging between IoT Hub and the device/module.
 
 ## Edge Hub support for IoT Hub operations

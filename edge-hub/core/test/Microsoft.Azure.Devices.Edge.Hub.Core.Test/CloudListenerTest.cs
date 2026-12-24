@@ -50,15 +50,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
             Assert.Equal(expected, actual);
         }
 
-        [Fact]
-        public async Task CallMethodAsync_InvokesDeviceProxy()
+        [Theory]
+        [InlineData("device1")]
+        [InlineData("childDevice/$edgeAgent")]
+        public async Task CallMethodAsync_InvokesDeviceProxy(string targetId)
         {
             var edgeHub = Mock.Of<IEdgeHub>();
             var identity = Mock.Of<IIdentity>(i => i.Id == "device1");
             string testMethod = "testMethod";
             var testByteArray = new byte[] { 0x00, 0x01, 0x02 };
-            string id = "1";
-            var request = new DirectMethodRequest(id, testMethod, testByteArray, TimeSpan.FromSeconds(30));
+            var request = new DirectMethodRequest(targetId, testMethod, testByteArray, TimeSpan.FromSeconds(30));
 
             var cloudListener = new CloudListener(edgeHub, identity.Id);
             await cloudListener.CallMethodAsync(request);
