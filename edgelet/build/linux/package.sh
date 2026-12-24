@@ -157,7 +157,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
         '
         ;;
 
-    ubuntu22.04.amd64|ubuntu24.04.amd64)
+    ubuntu22.04.amd64|ubuntu24.04.amd64|ubuntu26.04.amd64)
         packages='binutils build-essential ca-certificates curl debhelper file git make gcc g++ \
             libcurl4-openssl-dev libssl-dev pkg-config uuid-dev'
         SETUP_COMMAND=$"
@@ -259,7 +259,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
         ;;
 
     # Ubuntu 24.04 uses DEB822 format for sources.list, so we have to handle it differently
-    ubuntu24.04.aarch64)
+    ubuntu24.04.aarch64|ubuntu26.04.aarch64)
         packages='binutils build-essential ca-certificates curl debhelper file git make gcc \
             g++ gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libcurl4-openssl-dev:arm64 \
             libssl-dev:arm64 uuid-dev:arm64'
