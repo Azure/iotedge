@@ -64,6 +64,9 @@ parts:
       else
         craftctl set grade=stable
       fi
+      if [ -r /etc/ssl/certs/iotedge-proxy-ca.pem ]; then
+        export CARGO_HTTP_CAINFO=/etc/ssl/certs/iotedge-proxy-ca.pem
+      fi
       make install \
         PLATFORM_FEATURES=snapd \
         CONNECT_MANAGEMENT_URI=unix:///var/run/iotedge/mgmt.sock \
