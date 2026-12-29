@@ -156,10 +156,13 @@ where
 {
     /// Checks whether the calling module may request a server certificate for `name`.
     ///
-    /// Allowed: the caller's own module ID, the device hostname, and names allow-listed
-    /// for the caller. Rejected: wildcards, the IoT Hub and parent hostnames, any other
-    /// deployed module's ID (even if it is the hostname or allow-listed), and everything else.
-    /// Fails closed if the deployed modules can't be listed.
+    /// The certificate's SANs are `name` and the caller's module ID, so both are checked.
+    ///
+    /// Allowed: the caller's own module ID (leading `$` ignored), the device hostname, and
+    /// names allow-listed for the caller. Rejected: wildcards, the IoT Hub and parent
+    /// hostnames, any other deployed module's ID (even if it is the hostname or allow-listed),
+    /// a caller whose own ID is reserved or matches another deployed module's ID, and
+    /// everything else. Fails closed if the deployed modules can't be listed.
     async fn is_allowed_name(
         &self,
         name: &str,
@@ -167,24 +170,12 @@ where
     ) -> Result<bool, http_common::server::Error> {
         let policy = &self.name_policy;
 
-        if name.is_empty() || name.contains('*') {
+        if policy.is_reserved(name) || policy.is_reserved(module_id) {
             return Ok(false);
         }
 
-        if names_match(name, module_id) {
-            return Ok(true);
-        }
-
-        if names_match(name, &policy.hub_name)
-            || policy
-                .parent_hostname
-                .as_deref()
-                .is_some_and(|parent| names_match(name, parent))
-        {
-            return Ok(false);
-        }
-
-        if !names_match(name, &policy.hostname)
+        if !names_match(name.trim_start_matches('$'), module_id)
+            && !names_match(name, &policy.hostname)
             && !policy
                 .allowed_names
                 .iter()
@@ -193,7 +184,8 @@ where
             return Ok(false);
         }
 
-        // Neither the hostname nor an allow-listed name may impersonate another module.
+        // Neither SAN may impersonate another module. This includes module IDs that differ
+        // only in case, which are distinct in IoT Hub but equal as DNS names.
         let modules = {
             let runtime = self.runtime.lock().await;
 
@@ -203,13 +195,29 @@ where
                 .map_err(|_| edgelet_http::error::server_error("failed to list modules"))?
         };
 
+        let name = name.trim_start_matches('$');
         let is_other_module = modules.iter().any(|module| {
             let other_id = edgelet_core::Module::name(module).trim_start_matches('$');
 
-            other_id != module_id && names_match(name, other_id)
+            other_id != module_id
+                && (names_match(name, other_id) || names_match(module_id, other_id))
         });
 
         Ok(!is_other_module)
+    }
+}
+
+impl NamePolicy {
+    /// Names that no module may have in a server certificate: empty names, wildcards, and the
+    /// IoT Hub and parent hostnames.
+    fn is_reserved(&self, name: &str) -> bool {
+        name.is_empty()
+            || name.contains('*')
+            || names_match(name, &self.hub_name)
+            || self
+                .parent_hostname
+                .as_deref()
+                .is_some_and(|parent| names_match(name, parent))
     }
 }
 
@@ -501,8 +509,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn own_module_id_with_leading_dollar_issued() {
+        for name in ["$edgeHub", "edgeHub", "EDGEHUB"] {
+            let route = test_route_ok!("/modules/$edgeHub/genid/1/certificate/server");
+            route.runtime.lock().await.modules =
+                vec!["edgeAgent".to_string(), "edgeHub".to_string()];
+
+            assert_issued(route, name).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_module_id_rejected() {
+        // The caller's module ID is always a SAN, so a reserved ID is rejected whatever name
+        // is requested.
+        for module_id in [HUB_NAME, "TEST-HUB.test.net.", PARENT_HOSTNAME, "*.test.net"] {
+            for name in [module_id, HOSTNAME] {
+                let path = format!("/modules/{module_id}/genid/1/certificate/server");
+                assert_rejected(test_route_ok!(&path), name).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn module_ids_differing_only_in_case_rejected() {
+        for module_id in ["sensor", "SENSOR"] {
+            for name in [module_id, HOSTNAME] {
+                let path = format!("/modules/{module_id}/genid/1/certificate/server");
+                let route = test_route_ok!(&path);
+                route.runtime.lock().await.modules =
+                    vec!["sensor".to_string(), "SENSOR".to_string()];
+
+                assert_rejected(route, name).await;
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn fails_closed_when_modules_cannot_be_listed() {
-        for name in ["alias.test.net", HOSTNAME] {
+        for name in ["alias.test.net", HOSTNAME, MODULE_NAME] {
             let mut route = test_route_ok!(TEST_PATH);
             route.name_policy.allowed_names = vec!["alias.test.net".to_string()];
             {

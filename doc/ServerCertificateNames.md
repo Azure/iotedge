@@ -13,35 +13,47 @@ Starting with IoT Edge 1.7, `aziot-edged` restricts which names a module can req
 
 | # | Requested name | Before 1.7 | 1.7 and later |
 |---|---|---|---|
-| 1 | The calling module's own module ID (a leading `$` is ignored) | Issued | Issued |
-| 2 | The device hostname (top-level `hostname` in `/etc/aziot/config.toml`) | Issued | Issued to any module |
-| 3 | A DNS name or IP address listed for the calling module in `[server_cert_allowed_names]` | Issued | Issued |
+| 1 | The calling module's own module ID (a leading `$` is ignored on both sides) | Issued | Issued, unless row 9 applies |
+| 2 | The device hostname (top-level `hostname` in `/etc/aziot/config.toml`) | Issued | Issued to any module, unless rows 8 or 9 apply |
+| 3 | A DNS name or IP address listed for the calling module in `[server_cert_allowed_names]` | Issued | Issued, unless rows 8 or 9 apply |
 | 4 | Any other DNS name or IP address | Issued | **Rejected** |
 | 5 | A wildcard name, for example `*.contoso.com` | Issued | **Rejected**, even if allow-listed |
 | 6 | The IoT Hub hostname | Issued | **Rejected**, even if allow-listed |
 | 7 | The parent device hostname (nested Edge) | Issued | **Rejected**, even if allow-listed |
 | 8 | The module ID of another deployed module | Issued | **Rejected**, even if allow-listed or equal to the device hostname |
+| 9 | Any name, when the calling module's own ID contains a wildcard, is the IoT Hub or parent hostname, or differs from another deployed module's ID only in case | Issued | **Rejected** |
 
-Names are compared case-insensitively, and a trailing dot is ignored. IP addresses are compared as addresses. Every issued certificate also contains the calling module's ID as a subject alternative name, as in earlier releases.
+Names are compared case-insensitively, and a trailing dot is ignored. IP addresses are compared as addresses. Every issued certificate also contains the calling module's ID as a subject alternative name, as in earlier releases, which is why row 9 checks the module ID too.
 
-System and proxy modules keep working without configuration. Edge Hub, the API proxy module, and the edgehub-proxy sample request the device hostname, which every module is still allowed to request.
+System and proxy modules keep working without configuration, with one exception. Edge Hub, the API proxy module, and the edgehub-proxy sample request the device hostname, which every module is still allowed to request. If the device hostname equals the ID of a deployed module other than the caller (row 8), those requests get `403` at startup or renewal, even if the hostname is allow-listed. Check for this before you upgrade (see [Am I affected?](#am-i-affected)).
 
 > [!NOTE]
 > Any module can still get a certificate for the device hostname. Modules running on the same device are trusted to that extent. If you run modules you don't trust, don't deploy them on a gateway device that downstream clients connect to by hostname.
 
 ## Am I affected?
 
-You're affected if any module asks the workload API for a server certificate for a name in rows 4 to 8 of the table. Typical examples:
+You're affected if any module asks the workload API for a server certificate for a name in rows 4 to 9 of the table. Typical examples:
 
 * A custom module requests a certificate for a DNS alias, a load-balancer name, or the device's IP address instead of `hostname`.
 * A module requests a wildcard certificate.
 * A module requests a certificate for another module's name, for example one container serving TLS for several module names.
 * In a nested deployment, a module on a child device requests the parent's hostname, or a module requests the IoT Hub hostname.
+* The device hostname equals the ID of a deployed module. Then only that module can get a certificate for the hostname, and Edge Hub and the proxy modules can't.
+* Two deployed module IDs differ only in case, for example `sensor` and `SENSOR`. Neither can get a server certificate.
 
 To find affected requests:
 
-1. **Review your modules.** Search your module code and configuration for calls to `certificate/server`, and note the `commonName` each one sends. Modules that request their own module ID or the value of `IOTEDGE_GATEWAYHOSTNAME` (the device hostname) are not affected.
-2. **Validate on a test device.** Upgrade one representative device to 1.7 and watch the `aziot-edged` logs for rejected requests:
+1. **Check the hostname and module IDs before you upgrade.** Compare the top-level `hostname` in `/etc/aziot/config.toml` with every module ID in the deployment, ignoring case and a trailing dot. Also check that no two module IDs differ only in case. For example:
+
+   ```bash
+   sudo grep '^hostname' /etc/aziot/config.toml
+   sudo iotedge list
+   ```
+
+   If the hostname equals a module ID, either rename the module in the deployment, or choose a distinct fully qualified device hostname and change it with the existing hostname-change procedure. If two module IDs differ only in case, rename one of them.
+
+2. **Review your modules.** Search your module code and configuration for calls to `certificate/server`, and note the `commonName` each one sends. Modules that request their own module ID or the value of `IOTEDGE_GATEWAYHOSTNAME` (the device hostname) are not affected, unless step 1 found a collision.
+3. **Validate on a test device.** Upgrade one representative device to 1.7 and watch the `aziot-edged` logs for rejected requests:
 
    ```bash
    sudo iotedge system logs -- -f
@@ -57,7 +69,7 @@ To find affected requests:
 
 * The workload API returns HTTP `403 Forbidden` with the message `requested server certificate name is not allowed for this module`. No certificate or private key is returned.
 * The module receives no certificate. Most modules then fail to start their TLS listener, or retry and restart.
-* If `aziot-edged` can't list the deployed modules while checking a device-hostname or allow-listed request, the request fails with HTTP `500` instead of issuing a certificate. Retry after the container runtime recovers.
+* If `aziot-edged` can't list the deployed modules, the request fails with HTTP `500` instead of issuing a certificate. This applies to every request the policy would otherwise issue, including Edge Hub's. Retry after the container runtime recovers.
 
 Certificates issued before the upgrade stay valid until they expire. The policy applies to new requests, including renewals and module restarts.
 
@@ -73,6 +85,8 @@ Pick the option that matches each affected request.
 | 4 | Parent device hostname | Not supported. Have clients of the child device connect to the child's hostname, or run the service on the parent device. |
 | 5 | Another module's ID | Not supported. Each module requests only its own ID. Have clients connect to the module that owns the name, or give the serving module its own name and allow-list it. |
 | 6 | Device hostname, but clients use a different form (short name vs FQDN) | Allow-list the other form for the module, or change `hostname` to the form clients use. |
+| 7 | Device hostname, and the hostname equals another deployed module's ID | Allow-listing doesn't help. Rename that module in the deployment, or choose a distinct fully qualified device hostname and change it with the hostname-change procedure. |
+| 8 | Any name, from a module whose ID contains a wildcard, is the IoT Hub or parent hostname, or differs from another module's ID only in case | Rename the module in the deployment. |
 
 ### Configure the allow-list
 

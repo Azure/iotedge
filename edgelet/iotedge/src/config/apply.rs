@@ -825,4 +825,48 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn invalid_server_cert_allowed_names_rejected() {
+        let base_config = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test-files/config/manual-connection-string/super-config.toml"
+        ))
+        .unwrap();
+
+        for (i, names) in [
+            r#"[""]"#,
+            r#"["*"]"#,
+            r#"["*.contoso.com"]"#,
+            r#"["my-alias.contoso.com", "a*.contoso.com"]"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let config =
+                format!("{base_config}\n[server_cert_allowed_names]\nmyModule = {names}\n");
+            let config_file = std::env::temp_dir().join(format!(
+                "iotedge-invalid-server-cert-names-{}-{i}.toml",
+                std::process::id()
+            ));
+            std::fs::write(&config_file, config).unwrap();
+
+            let result = super::execute_inner(
+                &config_file,
+                nix::unistd::Uid::from_raw(5555),
+                nix::unistd::Uid::from_raw(5556),
+                nix::unistd::Uid::from_raw(5558),
+            )
+            .await;
+            std::fs::remove_file(&config_file).unwrap();
+
+            match result {
+                Ok(_) => panic!("{names} was accepted"),
+                Err(err) => assert!(
+                    err.starts_with("invalid server_cert_allowed_names entry"),
+                    "unexpected error for {names}: {err}"
+                ),
+            }
+        }
+    }
 }

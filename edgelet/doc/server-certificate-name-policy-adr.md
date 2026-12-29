@@ -4,12 +4,12 @@
 
 Proposed
 
-- Owner and decider: @yophilav for the local change; acceptance and repository-maintainer approval pending.
-- Proposed: 2026-12-22.
+- Owner and decider: @yophilav; repository-maintainer approval recorded on the pull request.
+- Proposed: 2026-12-22. Updated: 2026-12-29 (module ID SAN checks, leading `$` handling).
 - Target release: IoT Edge 1.7 only. No backport to 1.6 or 1.5.
-- Review: local branch review only. No pull request or release approval.
-- Implementation anchor: Azure/iotedge commit `94d38969463f9f5100c26970941dd9b47a429188`.
-- Validation: not compiled or tested on Linux. See [Open questions](#open-questions).
+- Review: pull request #7633.
+- Implementation anchor: the pull request head that contains this revision of the record.
+- Validation: checked by the pull request's CI pipelines (Rust build, tests, `rustfmt`, `clippy`). Not tested on a real device. See [Open questions](#open-questions).
 
 ## Context
 
@@ -90,34 +90,34 @@ flowchart TB
 
 ### Name policy
 
-The route checks the requested name in this order. The first matching rule decides.
+Every issued certificate has two SANs: the requested name and the caller's module ID. Both
+are checked. The route applies these rules in order; the first matching rule decides.
 
-| # | Requested name | Result |
+| # | Condition | Result |
 | ---- | ---- | ---- |
-| 1 | Empty, or contains `*` | Rejected |
-| 2 | The caller's own module ID (leading `$` ignored on both sides) | Issued |
-| 3 | The IoT Hub hostname or the parent hostname | Rejected |
-| 4 | Not the device hostname and not in the caller's allow-list | Rejected |
-| 5 | The device hostname or an allow-listed name that equals another deployed module's ID | Rejected |
-| 6 | The device hostname or an allow-listed name | Issued |
+| 1 | The requested name or the caller's module ID is empty, contains `*`, or is the IoT Hub or parent hostname | Rejected |
+| 2 | The requested name is not the caller's own module ID (leading `$` ignored on both sides), not the device hostname, and not in the caller's allow-list | Rejected |
+| 3 | The requested name or the caller's module ID matches another deployed module's ID | Rejected |
+| 4 | Otherwise | Issued |
 
-Rules 3 and 5 apply even when an allow-list entry names the hub host, the parent host, or
-another module. Rule 5 also applies to the device hostname: if the hostname equals another
-module's ID, only the module that owns that ID gets it.
+Rule 1 applies even when an allow-list entry names the hub host or the parent host. Rule 3
+applies even when an allow-list entry names another module, and to the device hostname: if
+the hostname equals another module's ID, only the module that owns that ID gets it. Rule 3
+also rejects module IDs that differ only in case, such as `sensor` and `SENSOR`. IoT Hub
+treats them as different modules, but they are the same DNS name.
 
 Names are compared case-insensitively and ignore one trailing dot. If both names are IP
 literals they are compared as addresses (including IPv4-mapped IPv6). A DNS name never
 matches an IP literal.
 
-Every issued certificate still has two SANs: the requested name and the caller's module ID.
-This is unchanged.
+The SAN contents are unchanged from earlier releases.
 
 ### Rejection and failure behavior
 
 | Outcome | Observable behavior |
 | ---- | ---- |
 | Name rejected | HTTP `403 Forbidden`, message `requested server certificate name is not allowed for this module`. No key or certificate is created. `aziot-edged` logs a warning that names the module and the requested name. |
-| Runtime can't list modules while checking rule 5 | HTTP `500`. No key or certificate is created (fails closed). |
+| Runtime can't list modules while checking rule 3 | HTTP `500`. No key or certificate is created (fails closed). |
 | Caller authentication fails | Unchanged from earlier releases. |
 
 ### Configuration plumbing
@@ -136,11 +136,14 @@ This is unchanged.
 
 ### What keeps working
 
-- Edge Hub requests the device hostname. Issued under rule 6.
+- Edge Hub requests the device hostname. Issued under rule 4.
 - The API proxy module and the edgehub-proxy sample request `IOTEDGE_GATEWAYHOSTNAME`, which
-  is the device hostname. Issued under rule 6.
-- Any module that requests its own module ID. Issued under rule 2.
+  is the device hostname. Issued under rule 4.
+- Any module that requests its own module ID. Issued under rule 4.
 - Certificates issued before the upgrade stay valid until they expire.
+
+All three are rejected under rule 3 if the device hostname equals the ID of another deployed
+module. Operators should check for that before upgrading (Appendix A.1).
 
 ### What breaks
 
@@ -172,16 +175,16 @@ was accepted on purpose so that Edge Hub, the API proxy, and edgehub-proxy keep 
 Modules on the same device are trusted to that extent. Operators who run untrusted modules
 should not run them on a gateway that downstream clients reach by the device hostname.
 
-The reserved-name check (rule 5) needs the current module list from the container runtime.
-If the list call fails, the request fails with `500` instead of issuing a certificate. This
-applies to device-hostname requests too, so Edge Hub and the proxies can't get a new
-certificate while the runtime can't list modules. They succeed after the runtime recovers.
+The module ID check (rule 3) needs the current module list from the container runtime. If
+the list call fails, the request fails with `500` instead of issuing a certificate. This
+applies to every request that would otherwise be issued, including own-ID and
+device-hostname requests, so Edge Hub and the proxies can't get a new certificate while the
+runtime can't list modules. They succeed after the runtime recovers.
 
 ## Open questions
 
-- Does the change build and pass tests on Linux? Not yet established. It hasn't been
-  compiled, unit-tested, or checked with `rustfmt` or `clippy`, because the authoring machine
-  had no Rust toolchain. To close this, run on a Linux devbox:
+- Does each revision build and pass tests on Linux? The pull request's CI pipelines check this
+  for every push. To check locally on Linux:
 
   ```bash
   cd edgelet && cargo test -p edgelet-http-workload -p edgelet-settings -p iotedge
@@ -200,10 +203,15 @@ more detail.
 
 ### A.1 Find affected modules
 
-1. In module code and configuration, find calls to `certificate/server` and note the
+1. Before upgrading, compare the top-level `hostname` in `/etc/aziot/config.toml` with every
+   deployed module ID (`sudo iotedge list`), ignoring case and a trailing dot. If they match,
+   rename the module or choose a distinct fully qualified device hostname with the
+   hostname-change procedure (A.2 row 6). Also rename any module whose ID differs from
+   another only in case (A.2 row 8).
+2. In module code and configuration, find calls to `certificate/server` and note the
    `commonName` each sends. Requests for the module's own ID or for `IOTEDGE_GATEWAYHOSTNAME`
-   don't need any change.
-2. Upgrade one test device that runs your real deployment, then watch for rejections:
+   don't need any change unless step 1 found a collision.
+3. Upgrade one test device that runs your real deployment, then watch for rejections:
 
    ```bash
    sudo iotedge system logs -- -f
@@ -226,6 +234,7 @@ more detail.
 | 5 | Another module's ID | Can't be allow-listed. Have clients connect to the module that owns the name, or give the serving module its own name and allow-list it. |
 | 6 | Device hostname, and the hostname equals another module's ID | Rejected for every module except the one with that ID. Set `hostname` to a fully qualified name that is not a module ID, or rename the module. |
 | 7 | Device hostname, but clients use a different form (short name vs FQDN) | Allow-list the other form for the module, or set `hostname` to the form clients use. |
+| 8 | Any name, from a module whose ID contains `*`, is the IoT Hub or parent hostname, or differs from another module's ID only in case | Rename the module in the deployment. |
 
 ### A.3 Configure the allow-list
 
@@ -322,9 +331,22 @@ You can add the table before upgrading. Releases before 1.7 ignore it.
     collides with that module's ID.
   - Module ID check wins: other modules' IDs are always rejected, and every request for the
     hostname needs the module list.
-- **Decision:** Module ID check wins (rule 5). Hostname requests fail closed when the module
+- **Decision:** Module ID check wins (rule 3). Hostname requests fail closed when the module
   list isn't available.
 - **Revisit if:** Runtime list failures cause real Edge Hub or proxy outages.
+
+### Is the caller's own module ID always safe to issue?
+
+- **Tried:** Review found that the caller's module ID is a SAN on every certificate, but was
+  issued without the reserved-name and module ID checks. IoT Hub module IDs can contain `*`
+  and `.`, and are case-sensitive.
+- **Options:**
+  - Trust the module ID: a module whose ID is the IoT Hub hostname, the parent hostname, a
+    wildcard, or a case variant of another module's ID gets a certificate for that name.
+  - Check the module ID like the requested name: such modules get no server certificate and
+    must be renamed. Own-ID requests also need the module list.
+- **Decision:** Check both SANs (rules 1 and 3).
+- **Revisit if:** A supported module needs an ID that matches a reserved name.
 
 ## Appendix C: Reference labels
 
