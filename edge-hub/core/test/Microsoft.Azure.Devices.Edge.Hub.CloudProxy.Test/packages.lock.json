@@ -265,18 +265,18 @@
       },
       "Microsoft.AspNetCore.JsonPatch": {
         "type": "Transitive",
-        "resolved": "10.0.0",
-        "contentHash": "+hISlxEFfSmgVtJIzUenjkTcNVHvfU/LNSekIQQb001tb8Vrol5OqQMgiD+cz97zkguvFtmeVAejL6sIUnBEpA==",
+        "resolved": "10.0.16",
+        "contentHash": "bTStDqlDDJWH0nGmLGqv7/5SoRz8ajm8wZWLcsZ0nmHO/uJ7visQcFNLaQZJU83hI7g3PZxUBMJTPks16qT0vA==",
         "dependencies": {
           "Newtonsoft.Json": "13.0.3"
         }
       },
       "Microsoft.AspNetCore.Mvc.NewtonsoftJson": {
         "type": "Transitive",
-        "resolved": "10.0.0",
-        "contentHash": "EMDUybl6z95zX0YdLrTH8KnLyietzRQgseuzbEtiEpLy0nMXd2Xvvda09Q4DYGfeVRS1J1XQoTGCOEao6kJcgw==",
+        "resolved": "10.0.16",
+        "contentHash": "UMBx+2AiaMvm/48loU1FyIkcAMvLtgt/kVprp18AoqRTF0N5FuiUAKxsV+Fx1URffzmJKFeLorl34nYU8OBvQQ==",
         "dependencies": {
-          "Microsoft.AspNetCore.JsonPatch": "10.0.0",
+          "Microsoft.AspNetCore.JsonPatch": "10.0.16",
           "Newtonsoft.Json": "13.0.3",
           "Newtonsoft.Json.Bson": "1.0.2"
         }
@@ -913,7 +913,7 @@
       "microsoft.azure.devices.edge.util.test": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.AspNetCore.Mvc.NewtonsoftJson": "[10.0.0, )",
+          "Microsoft.AspNetCore.Mvc.NewtonsoftJson": "[10.0.16, )",
           "Microsoft.AspNetCore.TestHost": "[10.0.0, )",
           "Microsoft.Azure.Devices.Edge.Util": "[1.0.0, )",
           "Microsoft.Azure.Devices.Edge.Util.Test.Common": "[1.0.0, )",
