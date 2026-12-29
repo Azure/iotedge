@@ -47,17 +47,42 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt
                 Preconditions.CheckNonWhiteSpace(clientId, nameof(clientId));
 
                 ClientInfo clientInfo = this.usernameParser.Parse(username);
-                clientInfo.ModelId.ForEach(async m => await this.metadataStore.SetModelId(clientInfo.DeviceId, m));
+                string requestedId = string.IsNullOrEmpty(clientInfo.ModuleId)
+                    ? clientInfo.DeviceId
+                    : $"{clientInfo.DeviceId}/{clientInfo.ModuleId}";
+
+                if (!clientId.Equals(requestedId, StringComparison.Ordinal))
+                {
+                    Events.Error(clientId, username);
+                    return UnauthenticatedDeviceIdentity.Instance;
+                }
+
+                if (!AuthChainHelpers.TryValidateTargetAuthChain(requestedId, clientInfo.AuthChain, out Option<string> actorDeviceIdOption))
+                {
+                    Events.Error(clientId, username);
+                    return UnauthenticatedDeviceIdentity.Instance;
+                }
+
                 IClientCredentials deviceCredentials = null;
                 Option<IClientCredentials> actorCredentials = Option.None<IClientCredentials>();
 
                 if (!string.IsNullOrEmpty(password))
                 {
-                    deviceCredentials = this.clientCredentialsFactory.GetWithSasToken(clientInfo.DeviceId, clientInfo.ModuleId, clientInfo.DeviceClientType, password, false, clientInfo.ModelId, clientInfo.AuthChain);
+                    // Normalize direct, singleton, and canonical self-$edgeHub chains to chainless direct credentials.
+                    Option<string> effectiveAuthChain = actorDeviceIdOption.HasValue
+                        ? clientInfo.AuthChain
+                        : Option.None<string>();
+                    deviceCredentials = this.clientCredentialsFactory.GetWithSasToken(
+                        clientInfo.DeviceId,
+                        clientInfo.ModuleId,
+                        clientInfo.DeviceClientType,
+                        password,
+                        false,
+                        clientInfo.ModelId,
+                        effectiveAuthChain);
 
                     // For OnBehalfOf connections, we'll get the token for the actor EdgeHub instead
-                    // of the actual leaf/module, so we need to construct the credentials accordingly
-                    Option<string> actorDeviceIdOption = AuthChainHelpers.GetActorDeviceId(clientInfo.AuthChain);
+                    // of the actual leaf/module, so we need to construct the credentials accordingly.
                     actorCredentials = actorDeviceIdOption.Map(actorDeviceId =>
                         this.clientCredentialsFactory.GetWithSasToken(
                             actorDeviceId,

@@ -13,12 +13,19 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
         readonly IAuthenticator cloudAuthenticator;
         readonly ICredentialsCache credentialsCache;
         readonly string iotHubHostName;
+        readonly string edgeHubHostName;
 
         public TokenCacheAuthenticator(IAuthenticator cloudAuthenticator, ICredentialsCache credentialsCache, string iotHubHostName)
+            : this(cloudAuthenticator, credentialsCache, iotHubHostName, string.Empty)
+        {
+        }
+
+        public TokenCacheAuthenticator(IAuthenticator cloudAuthenticator, ICredentialsCache credentialsCache, string iotHubHostName, string edgeHubHostName)
         {
             this.cloudAuthenticator = Preconditions.CheckNotNull(cloudAuthenticator, nameof(cloudAuthenticator));
             this.credentialsCache = Preconditions.CheckNotNull(credentialsCache, nameof(credentialsCache));
             this.iotHubHostName = Preconditions.CheckNonWhiteSpace(iotHubHostName, nameof(iotHubHostName));
+            this.edgeHubHostName = Preconditions.CheckNotNull(edgeHubHostName, nameof(edgeHubHostName));
         }
 
         public Task<bool> AuthenticateAsync(IClientCredentials clientCredentials)
@@ -29,7 +36,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
 
         async Task<bool> AuthenticateAsync(IClientCredentials clientCredentials, bool reauthenticating)
         {
-            if (!(clientCredentials is ITokenCredentials tokenCredentials))
+            if (!(clientCredentials is ITokenCredentials tokenCredentials) || tokenCredentials.AuthChain.HasValue)
             {
                 return false;
             }
@@ -38,8 +45,12 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             bool isAuthenticated = await validatedCredentials.Map(
                     v => Task.FromResult(
                         v is ITokenCredentials validatedTokenCredentials &&
+                        !(validatedTokenCredentials is TokenCredentials storedToken && !storedToken.HasVerifiedProvenance) &&
+                        !validatedTokenCredentials.AuthChain.HasValue &&
+                        validatedTokenCredentials.Identity != null &&
+                        string.Equals(validatedTokenCredentials.Identity.Id, tokenCredentials.Identity.Id, StringComparison.Ordinal) &&
                         this.IsValid(clientCredentials, validatedTokenCredentials.Token) &&
-                        validatedTokenCredentials.Token.Equals(tokenCredentials.Token)))
+                        string.Equals(validatedTokenCredentials.Token, tokenCredentials.Token, StringComparison.Ordinal)))
                 .GetOrElse(Task.FromResult(false));
 
             if (isAuthenticated)
@@ -52,9 +63,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
                     ? this.cloudAuthenticator.ReauthenticateAsync(clientCredentials)
                     : this.cloudAuthenticator.AuthenticateAsync(clientCredentials));
 
-                if (isAuthenticated)
+                if (isAuthenticated && !reauthenticating && !(clientCredentials is TokenCredentials skipCheck && skipCheck.SkipCacheWrite))
                 {
-                    await this.credentialsCache.Add(clientCredentials);
+                    // Only initial cloud authentication verifies the token with IoT Hub.
+                    // CloudTokenAuthenticator.ReauthenticateAsync checks expiry and audience only,
+                    // so reauthentication must never write or promote a verified persisted cache entry.
+                    // Stripped fallback probes from DeviceScopeAuthenticator also skip writing under the actor's direct slot.
+                    IClientCredentials credentialsToCache = clientCredentials is TokenCredentials tc && !tc.HasVerifiedProvenance
+                        ? new TokenCredentials(tc.Identity, tc.Token, tc.ProductInfo, tc.ModelId, tc.AuthChain, tc.IsUpdatable, true)
+                        : clientCredentials;
+                    await this.credentialsCache.Add(credentialsToCache);
                 }
             }
 
@@ -67,7 +85,12 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             {
                 SharedAccessSignature sharedAccessSignature = SharedAccessSignature.Parse(this.iotHubHostName, token);
                 DateTime expiryTime = sharedAccessSignature.ExpiresOn.ToUniversalTime();
-                return expiryTime > DateTime.UtcNow;
+                return expiryTime > DateTime.UtcNow
+                    && DeviceScopeTokenAuthenticator.TryValidateDirectAudience(
+                        sharedAccessSignature.Audience,
+                        clientCredentials.Identity,
+                        this.iotHubHostName,
+                        this.edgeHubHostName);
             }
             catch (Exception e)
             {

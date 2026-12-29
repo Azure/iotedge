@@ -7,5 +7,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Cloud
     public interface IClientTokenCloudConnection : ICloudConnection
     {
         Task<ICloudProxy> UpdateTokenAsync(ITokenCredentials tokenCredentials);
+
+        Task<ICloudProxy> UpdateTokenWithVerificationAsync(ITokenCredentials tokenCredentials);
     }
 }

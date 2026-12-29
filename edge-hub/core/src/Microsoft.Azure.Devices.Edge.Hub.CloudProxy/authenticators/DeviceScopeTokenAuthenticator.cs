@@ -29,37 +29,74 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             this.edgeHubHostName = Preconditions.CheckNotNull(edgeHubHostName, nameof(edgeHubHostName));
         }
 
-        protected override bool AreInputCredentialsValid(ITokenCredentials credentials) => this.TryGetSharedAccessSignature(credentials.Token, credentials.Identity, out SharedAccessSignature _);
+        protected override bool AreInputCredentialsValid(ITokenCredentials credentials)
+        {
+            if (!this.TryGetSharedAccessSignature(credentials.Token, credentials.Identity, out SharedAccessSignature sharedAccessSignature))
+            {
+                return false;
+            }
 
-        protected override bool ValidateWithServiceIdentity(ServiceIdentity serviceIdentity, ITokenCredentials credentials) =>
-            this.TryGetSharedAccessSignature(credentials.Token, credentials.Identity, out SharedAccessSignature sharedAccessSignature)
-                ? this.ValidateCredentials(sharedAccessSignature, serviceIdentity, credentials.Identity)
-                : false;
+            // Delegated auth-chains must always present a canonical $edgeHub module SAS audience
+            // (never a bare gateway device token), including before any fallback to TokenCacheAuthenticator.
+            if (credentials.AuthChain.HasValue
+                && AuthChainHelpers.TryParseAuthChain(credentials.AuthChain.OrDefault(), out string[] authChainIds)
+                && authChainIds.Length >= 2
+                && !AuthChainHelpers.IsSelfEdgeHubAuthChain(credentials.Identity.Id, authChainIds))
+            {
+                string actorEdgeHubId = $"{authChainIds[authChainIds.Length - 1]}/{Constants.EdgeHubModuleId}";
+                if (!string.Equals(credentials.Identity.Id, actorEdgeHubId, StringComparison.Ordinal)
+                    || !this.ValidateAudience(sharedAccessSignature.Audience, credentials.Identity, true))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        protected override bool ValidateWithServiceIdentity(ServiceIdentity serviceIdentity, ITokenCredentials credentials)
+        {
+            if (!this.TryGetSharedAccessSignature(credentials.Token, credentials.Identity, out SharedAccessSignature sharedAccessSignature))
+            {
+                return false;
+            }
+
+            bool isDelegated = credentials.AuthChain.Exists(
+                ac => AuthChainHelpers.TryParseAuthChain(ac, out string[] ids)
+                    && ids.Length >= 2
+                    && !AuthChainHelpers.IsSelfEdgeHubAuthChain(credentials.Identity.Id, ids));
+
+            if (!IsServiceIdentityAuthorizedForCredential(serviceIdentity, credentials.Identity, isDelegated))
+            {
+                Events.IdMismatch(serviceIdentity.Id, credentials.Identity, credentials.Identity.Id);
+                return false;
+            }
+
+            return this.ValidateCredentials(sharedAccessSignature, serviceIdentity, credentials.Identity, isDelegated);
+        }
+
+        internal static bool TryValidateDirectAudience(string audience, IIdentity identity, string iotHubHostName, string edgeHubHostName)
+        {
+            if (!TryParseAudience(audience, out string hostName, out string deviceId, out Option<string> moduleId))
+            {
+                return false;
+            }
+
+            if (!ValidateAudienceIdsInternal(deviceId, moduleId, identity, false))
+            {
+                return false;
+            }
+
+            return !string.IsNullOrWhiteSpace(hostName)
+                && (string.Equals(iotHubHostName, hostName, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(edgeHubHostName) && string.Equals(edgeHubHostName, hostName, StringComparison.OrdinalIgnoreCase)));
+        }
 
         internal (string hostName, string deviceId, Option<string> moduleId) ParseAudience(string audience)
         {
             Preconditions.CheckNonWhiteSpace(audience, nameof(audience));
-            audience = WebUtility.UrlDecode(audience.Trim());
 
-            // The audience should be in one of the following formats -
-            // {HostName}/devices/{deviceId}/modules/{moduleId}
-            // {HostName}/devices/{deviceId}
-            string[] parts = audience.Split('/');
-            string hostName;
-            string deviceId;
-            Option<string> moduleId = Option.None<string>();
-            if (parts.Length == 3)
-            {
-                hostName = parts[0];
-                deviceId = WebUtility.UrlDecode(parts[2]);
-            }
-            else if (parts.Length == 5)
-            {
-                hostName = parts[0];
-                deviceId = WebUtility.UrlDecode(parts[2]);
-                moduleId = Option.Some(WebUtility.UrlDecode(parts[4]));
-            }
-            else
+            if (!TryParseAudience(audience, out string hostName, out string deviceId, out Option<string> moduleId))
             {
                 throw new ArgumentException($"Invalid audience: {audience}");
             }
@@ -67,9 +104,121 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             return (hostName, deviceId, moduleId);
         }
 
-        internal bool ValidateAudienceIds(string audienceDeviceId, Option<string> audienceModuleId, IIdentity identity)
+        internal bool ValidateAudienceIds(string audienceDeviceId, Option<string> audienceModuleId, IIdentity identity) =>
+            this.ValidateAudienceIds(audienceDeviceId, audienceModuleId, identity, false);
+
+        internal bool ValidateAudience(string audience, IIdentity identity) =>
+            this.ValidateAudience(audience, identity, false);
+
+        static bool TryParseAudience(string audience, out string hostName, out string deviceId, out Option<string> moduleId)
+        {
+            hostName = string.Empty;
+            deviceId = string.Empty;
+            moduleId = Option.None<string>();
+
+            if (string.IsNullOrWhiteSpace(audience))
+            {
+                return false;
+            }
+
+            string decodedAudience = WebUtility.UrlDecode(audience.Trim());
+
+            // The audience must be in one of the canonical IoT Hub resource URI formats:
+            // {HostName}/devices/{deviceId}/modules/{moduleId}
+            // {HostName}/devices/{deviceId}
+            string[] parts = decodedAudience.Split('/');
+            if (parts.Length == 3 && string.Equals(parts[1], "devices", StringComparison.OrdinalIgnoreCase))
+            {
+                hostName = parts[0];
+                deviceId = WebUtility.UrlDecode(parts[2]);
+                return !string.IsNullOrWhiteSpace(hostName) && !string.IsNullOrWhiteSpace(deviceId);
+            }
+            else if (parts.Length == 5
+                && string.Equals(parts[1], "devices", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(parts[3], "modules", StringComparison.OrdinalIgnoreCase))
+            {
+                hostName = parts[0];
+                deviceId = WebUtility.UrlDecode(parts[2]);
+                string parsedModuleId = WebUtility.UrlDecode(parts[4]);
+                if (string.IsNullOrWhiteSpace(hostName) || string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(parsedModuleId))
+                {
+                    return false;
+                }
+
+                moduleId = Option.Some(parsedModuleId);
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool IsServiceIdentityAuthorizedForCredential(ServiceIdentity serviceIdentity, IIdentity credentialIdentity, bool isDelegated)
+        {
+            if (string.Equals(serviceIdentity.Id, credentialIdentity.Id, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            // Direct module authentication may use its own host device key when allowDeviceAuthForModule is enabled.
+            return !isDelegated
+                && credentialIdentity is IModuleIdentity moduleIdentity
+                && !serviceIdentity.IsModule
+                && string.Equals(serviceIdentity.DeviceId, moduleIdentity.DeviceId, StringComparison.Ordinal);
+        }
+
+        static bool ValidateAudienceIdsInternal(string audienceDeviceId, Option<string> audienceModuleId, IIdentity identity, bool requireModuleAudience)
+        {
+            if (identity == null)
+            {
+                return false;
+            }
+
+            if (requireModuleAudience && !audienceModuleId.HasValue)
+            {
+                return false;
+            }
+
+            if (!audienceModuleId.HasValue)
+            {
+                if (identity is IDeviceIdentity deviceIdentity)
+                {
+                    return string.Equals(deviceIdentity.DeviceId, audienceDeviceId, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (identity is IModuleIdentity moduleIdentity)
+                {
+                    return string.Equals(moduleIdentity.DeviceId, audienceDeviceId, StringComparison.OrdinalIgnoreCase);
+                }
+
+                return string.Equals(identity.Id, audienceDeviceId, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                string moduleId = audienceModuleId.Expect(() => new InvalidOperationException());
+                if (identity is IModuleIdentity moduleIdentity)
+                {
+                    return string.Equals(moduleIdentity.DeviceId, audienceDeviceId, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(moduleIdentity.ModuleId, moduleId, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (identity is IDeviceIdentity)
+                {
+                    return false;
+                }
+
+                return string.Equals(identity.Id, $"{audienceDeviceId}/{moduleId}", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        bool ValidateAudienceIds(string audienceDeviceId, Option<string> audienceModuleId, IIdentity identity, bool requireModuleAudience)
         {
             string audienceId = audienceModuleId.Map(m => $"{audienceDeviceId}/{m}").GetOrElse(audienceDeviceId);
+
+            if (requireModuleAudience && !audienceModuleId.HasValue)
+            {
+                Events.InvalidAudience(audienceId, identity);
+                return false;
+            }
 
             // Token is for a device
             // According to https://docs.microsoft.com/en-us/azure/iot-hub/iot-hub-devguide-security#security-token-structure
@@ -86,25 +235,33 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
                     Events.IdMismatch(audienceId, identity, moduleIdentity.DeviceId);
                     return false;
                 }
+                else if (!(identity is IDeviceIdentity) && !(identity is IModuleIdentity) && !string.Equals(identity.Id, audienceDeviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    Events.IdMismatch(audienceId, identity, identity.Id);
+                    return false;
+                }
             }
             else
             {
                 // Token is for a module
                 string moduleId = audienceModuleId.Expect(() => new InvalidOperationException());
 
-                if (!(identity is IModuleIdentity moduleIdentity))
+                if (identity is IModuleIdentity moduleIdentity)
+                {
+                    if (!string.Equals(moduleIdentity.DeviceId, audienceDeviceId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Events.IdMismatch(audienceId, identity, moduleIdentity.DeviceId);
+                        return false;
+                    }
+                    else if (!string.Equals(moduleIdentity.ModuleId, moduleId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Events.IdMismatch(audienceId, identity, moduleIdentity.ModuleId);
+                        return false;
+                    }
+                }
+                else if (identity is IDeviceIdentity || !string.Equals(identity.Id, audienceId, StringComparison.OrdinalIgnoreCase))
                 {
                     Events.InvalidAudience(audienceId, identity);
-                    return false;
-                }
-                else if (!string.Equals(moduleIdentity.DeviceId, audienceDeviceId, StringComparison.OrdinalIgnoreCase))
-                {
-                    Events.IdMismatch(audienceId, identity, moduleIdentity.DeviceId);
-                    return false;
-                }
-                else if (!string.Equals(moduleIdentity.ModuleId, moduleId, StringComparison.OrdinalIgnoreCase))
-                {
-                    Events.IdMismatch(audienceId, identity, moduleIdentity.ModuleId);
                     return false;
                 }
             }
@@ -112,7 +269,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             return true;
         }
 
-        internal bool ValidateAudience(string audience, IIdentity identity)
+        bool ValidateAudience(string audience, IIdentity identity, bool requireModuleAudience)
         {
             string hostName;
             string deviceId;
@@ -128,8 +285,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
                 return false;
             }
 
-            // We need to the check the audience against the target identity
-            if (!this.ValidateAudienceIds(deviceId, moduleId, identity))
+            // We need to check the audience against the target identity
+            if (!this.ValidateAudienceIds(deviceId, moduleId, identity, requireModuleAudience))
             {
                 return false;
             }
@@ -159,9 +316,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Authenticators
             }
         }
 
-        bool ValidateCredentials(SharedAccessSignature sharedAccessSignature, ServiceIdentity serviceIdentity, IIdentity identity) =>
+        bool ValidateCredentials(SharedAccessSignature sharedAccessSignature, ServiceIdentity serviceIdentity, IIdentity identity, bool requireModuleAudience) =>
             this.ValidateTokenWithSecurityIdentity(sharedAccessSignature, serviceIdentity) &&
-            this.ValidateAudience(sharedAccessSignature.Audience, identity) &&
+            this.ValidateAudience(sharedAccessSignature.Audience, identity, requireModuleAudience) &&
             this.ValidateExpiry(sharedAccessSignature, identity);
 
         bool ValidateExpiry(SharedAccessSignature sharedAccessSignature, IIdentity identity)

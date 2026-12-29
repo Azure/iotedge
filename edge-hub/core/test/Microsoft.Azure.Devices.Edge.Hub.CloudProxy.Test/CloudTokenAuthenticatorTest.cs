@@ -50,5 +50,27 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             // Assert
             Assert.False(isAuthenticated);
         }
+
+        [Fact]
+        public async Task RejectsAuthChainAndEnforcesAudienceOnReauthenticateTest()
+        {
+            var deviceIdentity = new DeviceIdentity(IotHubHostName, "d1");
+            string matchingToken = TokenHelper.CreateSasToken($"{IotHubHostName}/devices/d1");
+            string foreignToken = TokenHelper.CreateSasToken($"{IotHubHostName}/devices/otherDevice");
+
+            var connectionManager = new Mock<IConnectionManager>();
+            IAuthenticator cloudAuthenticator = new CloudTokenAuthenticator(connectionManager.Object, IotHubHostName);
+
+            var delegatedCreds = new TokenCredentials(deviceIdentity, matchingToken, string.Empty, Option.None<string>(), Option.Some("d1;edge1"), false);
+            Assert.False(await cloudAuthenticator.AuthenticateAsync(delegatedCreds));
+            Assert.False(await cloudAuthenticator.ReauthenticateAsync(delegatedCreds));
+            connectionManager.Verify(c => c.CreateCloudConnectionAsync(It.IsAny<IClientCredentials>()), Times.Never);
+
+            var wrongAudienceCreds = new TokenCredentials(deviceIdentity, foreignToken, string.Empty, Option.None<string>(), Option.None<string>(), false);
+            Assert.False(await cloudAuthenticator.ReauthenticateAsync(wrongAudienceCreds));
+
+            var validDirectCreds = new TokenCredentials(deviceIdentity, matchingToken, string.Empty, Option.None<string>(), Option.None<string>(), false);
+            Assert.True(await cloudAuthenticator.ReauthenticateAsync(validDirectCreds));
+        }
     }
 }

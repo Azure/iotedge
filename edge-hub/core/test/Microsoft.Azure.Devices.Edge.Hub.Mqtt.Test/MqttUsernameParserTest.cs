@@ -97,5 +97,23 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
 
             Assert.Throws<EdgeHubConnectionException>(() => usernameParser.Parse(username));
         }
+
+        [Fact]
+        [Unit]
+        public void ParseAuthChainPreservesExplicitEmptyAndWhitespaceValuesTest()
+        {
+            var usernameParser = new MqttUsernameParser();
+
+            ClientInfo omitted = usernameParser.Parse("iotHub1/device1/?api-version=2018-06-30");
+            Assert.False(omitted.AuthChain.HasValue);
+
+            ClientInfo empty = usernameParser.Parse("iotHub1/device1/?api-version=2018-06-30&auth-chain=");
+            Assert.True(empty.AuthChain.HasValue);
+            Assert.Equal(string.Empty, empty.AuthChain.OrDefault());
+
+            ClientInfo whitespace = usernameParser.Parse("iotHub1/device1/?api-version=2018-06-30&auth-chain=%20%20");
+            Assert.True(whitespace.AuthChain.HasValue);
+            Assert.Equal("  ", whitespace.AuthChain.OrDefault());
+        }
     }
 }

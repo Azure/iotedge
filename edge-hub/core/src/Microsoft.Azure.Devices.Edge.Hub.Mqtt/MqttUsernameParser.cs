@@ -117,7 +117,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt
             }
 
             Option<string> authChainOption = Option.None<string>();
-            if (queryParameters.TryGetValue(AuthChain, out string authChain) && !string.IsNullOrWhiteSpace(authChain))
+            if (queryParameters.TryGetValue(AuthChain, out string authChain))
             {
                 authChainOption = Option.Some(authChain);
             }

@@ -141,5 +141,79 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
                 null);
             Assert.Equal(UnauthenticatedDeviceIdentity.Instance, deviceIdentity);
         }
+
+        [Theory]
+        [Unit]
+        [InlineData("victim", "127.0.0.1/victim/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=leaf1;edge1")]
+        [InlineData("victim/mod1", "127.0.0.1/victim/mod1/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=leaf1;edge1")]
+        [InlineData("Leaf1", "127.0.0.1/Leaf1/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=leaf1;edge1")]
+        [InlineData("leaf1", "127.0.0.1/leaf1/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=;;")]
+        [InlineData("leaf1", "127.0.0.1/leaf1/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=")]
+        [InlineData("leaf1", "127.0.0.1/leaf1/?api-version=2018-06-30&model-id=dtmi:test:1&auth-chain=%20%20")]
+        public async Task RejectedAuthChainDoesNotAuthenticateOrWriteMetadataTest(string clientId, string username)
+        {
+            string iotHubHostName = "foo.azure-devices.net";
+            string sasToken = TokenHelper.CreateSasToken($"{iotHubHostName}/devices/edge1/modules/$edgeHub");
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var metadataStore = new Mock<IMetadataStore>();
+            var deviceIdentityProvider = new DeviceIdentityProvider(
+                authenticator.Object,
+                new MqttUsernameParser(),
+                new ClientCredentialsFactory(new IdentityProvider(iotHubHostName)),
+                metadataStore.Object,
+                true);
+
+            IDeviceIdentity deviceIdentity = await deviceIdentityProvider.GetAsync(clientId, username, sasToken, null);
+
+            Assert.Equal(UnauthenticatedDeviceIdentity.Instance, deviceIdentity);
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+            metadataStore.Verify(m => m.SetModelId(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            metadataStore.Verify(m => m.SetMetadata(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Util.Option<string>>()), Times.Never);
+        }
+
+        [Fact]
+        [Unit]
+        public async Task ValidOnBehalfOfAndCanonicalSelfEdgeHubArePreservedTest()
+        {
+            string iotHubHostName = "foo.azure-devices.net";
+            string actorToken = TokenHelper.CreateSasToken($"{iotHubHostName}/devices/edge1/modules/$edgeHub");
+            IClientCredentials captured = null;
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()))
+                .Callback<IClientCredentials>(c => captured = c)
+                .ReturnsAsync(true);
+            var metadataStore = new Mock<IMetadataStore>();
+            var provider = new DeviceIdentityProvider(
+                authenticator.Object,
+                new MqttUsernameParser(),
+                new ClientCredentialsFactory(new IdentityProvider(iotHubHostName)),
+                metadataStore.Object,
+                true);
+
+            // Delegated OnBehalfOf leaf1 via edge1
+            IDeviceIdentity leafIdentity = await provider.GetAsync(
+                "leaf1",
+                "127.0.0.1/leaf1/?api-version=2018-06-30&model-id=dtmi:leaf:1&auth-chain=leaf1;edge1",
+                actorToken,
+                null);
+            Assert.IsType<ProtocolGatewayIdentity>(leafIdentity);
+            Assert.Equal("leaf1", leafIdentity.Id);
+            Assert.Equal("edge1/$edgeHub", captured.Identity.Id);
+            Assert.Equal("leaf1;edge1", captured.AuthChain.OrDefault());
+            metadataStore.Verify(m => m.SetMetadata("leaf1", string.Empty, Util.Option.Some("dtmi:leaf:1")), Times.Once);
+
+            // Canonical self-$edgeHub normalized to direct proof
+            captured = null;
+            IDeviceIdentity selfIdentity = await provider.GetAsync(
+                "edge1/$edgeHub",
+                $"127.0.0.1/edge1/$edgeHub/?api-version=2018-06-30&auth-chain={Uri.EscapeDataString("edge1/$edgeHub;edge1")}",
+                actorToken,
+                null);
+            Assert.IsType<ProtocolGatewayIdentity>(selfIdentity);
+            Assert.Equal("edge1/$edgeHub", selfIdentity.Id);
+            Assert.Equal("edge1/$edgeHub", captured.Identity.Id);
+            Assert.False(captured.AuthChain.HasValue);
+        }
     }
 }

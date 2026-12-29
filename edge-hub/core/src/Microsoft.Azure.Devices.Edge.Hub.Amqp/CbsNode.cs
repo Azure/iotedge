@@ -33,12 +33,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
         readonly object sendingLinkSyncLock = new object();
         readonly object receivingLinkSyncLock = new object();
         readonly AsyncLock identitySyncLock = new AsyncLock();
+        readonly AsyncLock tokenPublishLock = new AsyncLock();
         readonly IClientCredentialsFactory clientCredentialsFactory;
         readonly IAuthenticator authenticator;
         readonly string iotHubHostName;
         readonly ICredentialsCache credentialsCache;
         readonly ConcurrentDictionary<string, ClientToken> clientTokens = new ConcurrentDictionary<string, ClientToken>();
-        readonly ConcurrentDictionary<string, byte> authenticatedClients = new ConcurrentDictionary<string, byte>();
+        readonly ConcurrentDictionary<string, AuthenticatedBinding> authenticatedClients = new ConcurrentDictionary<string, AuthenticatedBinding>();
+        readonly ConcurrentDictionary<string, string> lastPublishedTokens = new ConcurrentDictionary<string, string>();
         bool disposed;
 
         ISendingAmqpLink sendingLink;
@@ -78,55 +80,43 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
         {
             try
             {
-                // See if we received direct credentials for the target identity
-                bool hasToken = this.clientTokens.TryGetValue(id, out ClientToken clientToken);
-
-                // Otherwise, this could be a child Edge acting OnBehalfOf of the target,
-                // in which case we would have the actor's credentials instead
-                if (!hasToken)
+                // Validate full target identity against any supplied auth-chain BEFORE token lookup or cache shortcuts.
+                if (!AuthChainHelpers.TryValidateTargetAuthChain(id, authChain, out Option<string> actorDeviceId))
                 {
-                    Option<string> actorDeviceId = AuthChainHelpers.GetActorDeviceId(authChain);
-                    hasToken = actorDeviceId.Map(actor => this.clientTokens.TryGetValue($"{actor}/{CoreConstants.EdgeHubModuleId}", out clientToken)).GetOrElse(false);
+                    return false;
                 }
 
-                if (hasToken)
+                // Lock the auth-state check and the auth call to avoid redundant calls into the authenticator.
+                using (await this.identitySyncLock.LockAsync())
                 {
-                    // Lock the auth-state check and the auth call to avoid
-                    // redundant calls into the authenticator
-                    using (await this.identitySyncLock.LockAsync())
+                    if (!actorDeviceId.HasValue)
                     {
-                        if (this.authenticatedClients.ContainsKey(id))
+                        // Direct connection (omitted chain, matching singleton, or canonical self-$edgeHub).
+                        if (this.clientTokens.TryGetValue(id, out ClientToken directToken))
                         {
-                            // We've previously authenticated this client already
-                            return true;
+                            return await this.AuthenticateCandidateAsync(id, directToken, modelId, Option.None<string>());
                         }
-                        else
-                        {
-                            IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
-                                clientToken.DeviceId,
-                                clientToken.ModuleId.OrDefault(),
-                                string.Empty,
-                                clientToken.Token,
-                                true,
-                                modelId,
-                                authChain);
 
-                            if (await this.authenticator.AuthenticateAsync(clientCredentials))
-                            {
-                                // Authentication success, add an entry for the authenticated
-                                // client identity, the value in the dictionary doesn't matter
-                                // as we're effectively using it as a thread-safe HashSet
-                                this.authenticatedClients[id] = default(byte);
-
-                                // No need to add the new credentials to the cache, as the
-                                // authenticator already implicitly handles it
-                                return true;
-                            }
-                        }
+                        return false;
                     }
-                }
 
-                return false;
+                    // Delegated multi-hop connection: when an actor EdgeHub token is staged, authenticate
+                    // explicitly as delegated proof (never falling back from a failed actor proof).
+                    // When only the target's own token is staged (direct client decorated with matching
+                    // transport metadata), verify it strictly as independent direct proof without delegation metadata.
+                    string actorId = $"{actorDeviceId.OrDefault()}/{CoreConstants.EdgeHubModuleId}";
+                    if (this.clientTokens.TryGetValue(actorId, out ClientToken actorToken))
+                    {
+                        return await this.AuthenticateCandidateAsync(id, actorToken, modelId, authChain);
+                    }
+
+                    if (this.clientTokens.TryGetValue(id, out ClientToken targetToken))
+                    {
+                        return await this.AuthenticateCandidateAsync(id, targetToken, modelId, Option.None<string>());
+                    }
+
+                    return false;
+                }
             }
             catch (Exception e)
             {
@@ -223,30 +213,90 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
 
             bool isNewClient = !this.clientTokens.ContainsKey(clientToken.Id);
 
-            // Insert/update the cached tokens with the new value
+            // Insert/update the staged tokens with the new value
             this.clientTokens[clientToken.Id] = clientToken;
 
-            if (this.authenticatedClients.ContainsKey(clientToken.Id))
-            {
-                IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
-                    clientToken.DeviceId,
-                    clientToken.ModuleId.OrDefault(),
-                    string.Empty,
-                    clientToken.Token,
-                    true,
-                    Option.None<string>(),
-                    Option.None<string>());
-
-                await this.credentialsCache.Add(clientCredentials);
-                Events.CbsTokenUpdated(clientToken.Id);
-            }
-            else if (!isNewClient)
+            bool published = await this.PublishLatestTokenIfProvenAsync(clientToken.Id);
+            if (!published && !isNewClient)
             {
                 Events.CbsTokenNotUpdated(clientToken.Id);
             }
 
             return (AmqpResponseStatusCode.OK, AmqpResponseStatusCode.OK.ToString());
         }
+
+        async Task<bool> AuthenticateCandidateAsync(string targetId, ClientToken clientToken, Option<string> modelId, Option<string> effectiveAuthChain)
+        {
+            var requestedBinding = new AuthenticatedBinding(clientToken.Id, effectiveAuthChain, clientToken.Token);
+            if (this.authenticatedClients.TryGetValue(targetId, out AuthenticatedBinding existingBinding)
+                && existingBinding.Equals(requestedBinding))
+            {
+                // We've already authenticated this exact (target, token-owner, auth-chain, token) binding.
+                return true;
+            }
+
+            IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
+                clientToken.DeviceId,
+                clientToken.ModuleId.OrDefault(),
+                string.Empty,
+                clientToken.Token,
+                true,
+                modelId,
+                effectiveAuthChain);
+
+            if (await this.authenticator.AuthenticateAsync(clientCredentials))
+            {
+                this.authenticatedClients[targetId] = requestedBinding;
+                this.lastPublishedTokens[clientToken.Id] = clientToken.Token;
+
+                // If a newer renewal arrived via UpdateCbsToken while initial proof was in flight, publish it now.
+                await this.PublishLatestTokenIfProvenAsync(clientToken.Id);
+                return true;
+            }
+
+            return false;
+        }
+
+        async Task<bool> PublishLatestTokenIfProvenAsync(string tokenOwnerId)
+        {
+            using (await this.tokenPublishLock.LockAsync())
+            {
+                if (!this.IsProvenTokenOwner(tokenOwnerId)
+                    || !this.clientTokens.TryGetValue(tokenOwnerId, out ClientToken latestToken))
+                {
+                    return false;
+                }
+
+                if (this.lastPublishedTokens.TryGetValue(tokenOwnerId, out string lastPublishedToken)
+                    && string.Equals(lastPublishedToken, latestToken.Token, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
+                    latestToken.DeviceId,
+                    latestToken.ModuleId.OrDefault(),
+                    string.Empty,
+                    latestToken.Token,
+                    true,
+                    Option.None<string>(),
+                    Option.None<string>());
+
+                // CBS renewals are staged without re-running full signature verification on the wire;
+                // mark them unverified so TokenCacheAuthenticator does not treat them as pre-validated offline proof.
+                IClientCredentials renewalCredentials = clientCredentials is TokenCredentials tc
+                    ? new TokenCredentials(tc.Identity, tc.Token, tc.ProductInfo, tc.ModelId, tc.AuthChain, tc.IsUpdatable, false)
+                    : clientCredentials;
+
+                await this.credentialsCache.Add(renewalCredentials);
+                this.lastPublishedTokens[tokenOwnerId] = latestToken.Token;
+                Events.CbsTokenUpdated(tokenOwnerId);
+                return true;
+            }
+        }
+
+        bool IsProvenTokenOwner(string tokenOwnerId) =>
+            this.authenticatedClients.Values.Any(b => string.Equals(b.TokenOwnerId, tokenOwnerId, StringComparison.Ordinal));
 
         internal ClientToken GetClientToken(AmqpMessage message)
         {
@@ -329,6 +379,52 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
             public Option<string> ModuleId { get; }
 
             public string Token { get; }
+        }
+
+        sealed class AuthenticatedBinding : IEquatable<AuthenticatedBinding>
+        {
+            public AuthenticatedBinding(string tokenOwnerId, Option<string> authChain, string token)
+            {
+                this.TokenOwnerId = Preconditions.CheckNonWhiteSpace(tokenOwnerId, nameof(tokenOwnerId));
+                this.AuthChain = authChain;
+                this.Token = Preconditions.CheckNonWhiteSpace(token, nameof(token));
+            }
+
+            public string TokenOwnerId { get; }
+
+            public Option<string> AuthChain { get; }
+
+            public string Token { get; }
+
+            public bool Equals(AuthenticatedBinding other)
+            {
+                if (other == null)
+                {
+                    return false;
+                }
+
+                return string.Equals(this.TokenOwnerId, other.TokenOwnerId, StringComparison.Ordinal)
+                    && string.Equals(this.Token, other.Token, StringComparison.Ordinal)
+                    && this.AuthChain.HasValue == other.AuthChain.HasValue
+                    && (!this.AuthChain.HasValue || string.Equals(this.AuthChain.OrDefault(), other.AuthChain.OrDefault(), StringComparison.Ordinal));
+            }
+
+            public override bool Equals(object obj) => this.Equals(obj as AuthenticatedBinding);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = StringComparer.Ordinal.GetHashCode(this.TokenOwnerId);
+                    hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.Token);
+                    if (this.AuthChain.HasValue)
+                    {
+                        hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(this.AuthChain.OrDefault());
+                    }
+
+                    return hash;
+                }
+            }
         }
 
         static class Events

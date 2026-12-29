@@ -366,7 +366,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
                         if (this.persistTokens)
                         {
                             IKeyValueStore<string, string> encryptedStore = await GetEncryptedStore(c, "CredentialsCache");
-                            return new PersistedTokenCredentialsCache(encryptedStore);
+                            underlyingCredentialsCache = new PersistedTokenCredentialsCache(encryptedStore);
                         }
                         else
                         {
@@ -526,7 +526,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service.Modules
             if (this.persistTokens)
             {
                 IAuthenticator authenticator = new CloudTokenAuthenticator(connectionManager, this.iothubHostName);
-                tokenAuthenticator = new TokenCacheAuthenticator(authenticator, credentialsCache, this.iothubHostName);
+                tokenAuthenticator = new TokenCacheAuthenticator(authenticator, credentialsCache, this.iothubHostName, this.edgeDeviceHostName);
             }
             else
             {

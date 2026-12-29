@@ -149,5 +149,38 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp.Test
 
             Assert.True(await principal.AuthenticateAsync($"{deviceId}/{moduleId}", Option.None<string>(), Option.None<string>()));
         }
+
+        [Fact]
+        public async Task TestAuthenticateAsyncRejectsMismatchedAuthChainAndNormalizesMatchingChainAsync()
+        {
+            var certificate = TestCertificateHelper.GenerateSelfSignedCert("test moi");
+            var chain = new List<X509Certificate2>() { certificate };
+            var identity = new X509CertificateIdentity(certificate, true);
+            var authenticator = new Mock<IAuthenticator>();
+            var clientCredentialsFactory = new Mock<IClientCredentialsFactory>();
+            var clientCredentials = Mock.Of<IClientCredentials>();
+            var principal = new EdgeX509Principal(identity, chain, authenticator.Object, clientCredentialsFactory.Object);
+
+            clientCredentialsFactory.Setup(
+                    f => f.GetWithX509Cert(
+                        "myDid",
+                        string.Empty,
+                        string.Empty,
+                        certificate,
+                        chain,
+                        Option.None<string>(),
+                        Option.None<string>()))
+                .Returns(clientCredentials);
+            authenticator.Setup(a => a.AuthenticateAsync(clientCredentials)).ReturnsAsync(true);
+
+            // Mismatched or malformed auth-chain is rejected before invoking authenticator
+            Assert.False(await principal.AuthenticateAsync("myDid", Option.None<string>(), Option.Some("other;edge1")));
+            Assert.False(await principal.AuthenticateAsync("myDid", Option.None<string>(), Option.Some(string.Empty)));
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+
+            // Matching chain is verified as direct cert proof (Option.None passed as authChain)
+            Assert.True(await principal.AuthenticateAsync("myDid", Option.None<string>(), Option.Some("myDid;edge1")));
+            authenticator.Verify(a => a.AuthenticateAsync(clientCredentials), Times.Once);
+        }
     }
 }

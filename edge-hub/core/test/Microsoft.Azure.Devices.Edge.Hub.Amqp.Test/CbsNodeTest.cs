@@ -225,14 +225,208 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp.Test
             (AmqpResponseStatusCode statusCode, string description) = await cbsNode.UpdateCbsToken(validAmqpMessage);
             bool isAuthenticated = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), authChain);
 
-            // Auth again, we should still succeed even with the wrong credentials due to cached auth state
+            // Auth again with mismatched auth-chain must be rejected even with cached auth state
             (statusCode, description) = await cbsNode.UpdateCbsToken(validAmqpMessage);
-            bool isReauthenticated = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), Option.Some("not;valid;authchain"));
+            bool isReauthenticatedWithBadChain = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), Option.Some("not;valid;authchain"));
+
+            // Auth again with same valid binding succeeds from cached auth state
+            bool isReauthenticatedWithValidChain = await cbsNode.AuthenticateAsync("device1", Option.None<string>(), authChain);
 
             // Assert
             Assert.True(isAuthenticated);
+            Assert.False(isReauthenticatedWithBadChain);
+            Assert.True(isReauthenticatedWithValidChain);
             Assert.Equal(AmqpResponseStatusCode.OK, statusCode);
             Assert.Equal(AmqpResponseStatusCode.OK.ToString(), description);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_RejectsMismatchedTargetBeforeTokenAndCacheTest()
+        {
+            string actorToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/edge1/modules/$edgeHub");
+            AmqpMessage actorMessage = CreateCbsMessage($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", actorToken);
+
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var credentialsCache = new Mock<ICredentialsCache>();
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator.Object, credentialsCache.Object);
+
+            await cbsNode.UpdateCbsToken(actorMessage);
+
+            // Positive control: matching target succeeds
+            Assert.True(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf1;edge1")));
+
+            // Mismatched target must fail before invoking authenticator
+            Assert.False(await cbsNode.AuthenticateAsync("victim", Option.None<string>(), Option.Some("leaf1;edge1")));
+            Assert.False(await cbsNode.AuthenticateAsync("victim/mod1", Option.None<string>(), Option.Some("leaf1;edge1")));
+            Assert.False(await cbsNode.AuthenticateAsync("Leaf1", Option.None<string>(), Option.Some("leaf1;edge1")));
+
+            // Warm cache for leaf1 must NOT bypass target/chain binding on malformed or mismatched chains
+            Assert.False(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("other;edge1")));
+            Assert.False(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some(string.Empty)));
+            Assert.False(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some(";;")));
+
+            // Unproven target token pushed via CBS must NOT be written into credentialsCache
+            string fakeLeafToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/leaf1");
+            AmqpMessage fakeLeafMessage = CreateCbsMessage($"{IoTHubHostName}/devices/leaf1", fakeLeafToken);
+            await cbsNode.UpdateCbsToken(fakeLeafMessage);
+            credentialsCache.Verify(c => c.Add(It.Is<IClientCredentials>(cred => cred.Identity.Id == "leaf1")), Times.Never);
+
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_DirectTargetProofWithNestedMetadataUsesDirectPathTest()
+        {
+            string targetToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/leaf1");
+            AmqpMessage targetMessage = CreateCbsMessage($"{IoTHubHostName}/devices/leaf1", targetToken);
+
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            IClientCredentials captured = null;
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()))
+                .Callback<IClientCredentials>(c => captured = c)
+                .ReturnsAsync(true);
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator.Object, new NullCredentialsCache());
+
+            await cbsNode.UpdateCbsToken(targetMessage);
+            bool result = await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf1;edge1"));
+
+            Assert.True(result);
+            Assert.NotNull(captured);
+            Assert.Equal("leaf1", captured.Identity.Id);
+            Assert.False(captured.AuthChain.HasValue);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_CanonicalSelfEdgeHubUsesDirectProofTest()
+        {
+            string selfToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/edge1/modules/$edgeHub");
+            AmqpMessage selfMessage = CreateCbsMessage($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", selfToken);
+
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            IClientCredentials captured = null;
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()))
+                .Callback<IClientCredentials>(c => captured = c)
+                .ReturnsAsync(true);
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator.Object, new NullCredentialsCache());
+
+            await cbsNode.UpdateCbsToken(selfMessage);
+            bool result = await cbsNode.AuthenticateAsync("edge1/$edgeHub", Option.None<string>(), Option.Some("edge1/$edgeHub;edge1"));
+
+            Assert.True(result);
+            Assert.NotNull(captured);
+            Assert.Equal("edge1/$edgeHub", captured.Identity.Id);
+            Assert.False(captured.AuthChain.HasValue);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_DirectDelegatedDirectReopenRestoresDirectCacheBindingTest()
+        {
+            string targetToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/leaf1");
+            string actorToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/edge1/modules/$edgeHub");
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            var nestedCache = new NestedCredentialsCache(new NullCredentialsCache());
+            var tokenAuth = new Mock<IAuthenticator>();
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var authenticator = new Authenticator(tokenAuth.Object, Mock.Of<IAuthenticator>(), nestedCache);
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator, nestedCache);
+
+            await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/leaf1", targetToken));
+            Assert.True(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.None<string>()));
+
+            // Switch to delegated binding (staging only actor token on a fresh direct->delegated transition)
+            await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", actorToken));
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c.Identity.Id == "leaf1" && !c.AuthChain.HasValue))).ReturnsAsync(false);
+            Assert.True(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf1;edge1")));
+            var afterDelegated = (await nestedCache.Get(new DeviceIdentity(IoTHubHostName, "leaf1"))).OrDefault() as ITokenCredentials;
+            Assert.Equal("edge1/$edgeHub", afterDelegated.Identity.Id);
+            Assert.True(afterDelegated.AuthChain.HasValue);
+
+            // Reopen directly: must NOT reuse stale memo without restoring direct credentials in cache
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c.Identity.Id == "leaf1" && !c.AuthChain.HasValue))).ReturnsAsync(true);
+            Assert.True(await cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.None<string>()));
+            var afterDirectReopen = (await nestedCache.Get(new DeviceIdentity(IoTHubHostName, "leaf1"))).OrDefault() as ITokenCredentials;
+            Assert.Equal("leaf1", afterDirectReopen.Identity.Id);
+            Assert.False(afterDirectReopen.AuthChain.HasValue);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_ConcurrentActorRenewalDuringInitialProofIsNotLostTest()
+        {
+            string actorToken1 = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", DateTime.UtcNow.AddMinutes(30));
+            string actorToken2 = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", DateTime.UtcNow.AddMinutes(60));
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            var nestedCache = new NestedCredentialsCache(new NullCredentialsCache());
+
+            var authEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseAuth = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tokenAuth = new Mock<IAuthenticator>();
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()))
+                .Returns(async () =>
+                {
+                    authEntered.SetResult(true);
+                    return await releaseAuth.Task;
+                });
+            var authenticator = new Authenticator(tokenAuth.Object, Mock.Of<IAuthenticator>(), nestedCache);
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator, nestedCache);
+
+            await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", actorToken1));
+
+            Task<bool> authTask = cbsNode.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf1;edge1"));
+            await authEntered.Task;
+
+            // Stage newer token while initial proof is still blocked; must not deadlock.
+            (AmqpResponseStatusCode status, string _) = await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/edge1/modules/$edgeHub", actorToken2));
+            Assert.Equal(AmqpResponseStatusCode.OK, status);
+
+            releaseAuth.SetResult(true);
+            Assert.True(await authTask);
+
+            // Both the actor and dependent leaf1 must observe the renewed actorToken2.
+            var leafCreds = (await nestedCache.Get(new DeviceIdentity(IoTHubHostName, "leaf1"))).OrDefault() as ITokenCredentials;
+            Assert.NotNull(leafCreds);
+            Assert.Equal("edge1/$edgeHub", leafCreds.Identity.Id);
+            Assert.Equal(actorToken2, leafCreds.Token);
+        }
+
+        [Fact]
+        public async Task AuthenticateAsync_ForgedRenewalDoesNotReuseMemoOnLinkReopenTest()
+        {
+            string validToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/d1", DateTime.UtcNow.AddMinutes(30));
+            string forgedToken = TokenHelper.CreateSasToken($"{IoTHubHostName}/devices/d1", DateTime.UtcNow.AddMinutes(60));
+            var clientCredentialsFactory = new ClientCredentialsFactory(new IdentityProvider(IoTHubHostName));
+            var nestedCache = new NestedCredentialsCache(new NullCredentialsCache());
+
+            var tokenAuth = new Mock<IAuthenticator>();
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c is ITokenCredentials && ((ITokenCredentials)c).Token == validToken))).ReturnsAsync(true);
+            tokenAuth.Setup(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c is ITokenCredentials && ((ITokenCredentials)c).Token == forgedToken))).ReturnsAsync(false);
+
+            var authenticator = new Authenticator(tokenAuth.Object, Mock.Of<IAuthenticator>(), nestedCache);
+            var cbsNode = new CbsNode(clientCredentialsFactory, IoTHubHostName, authenticator, nestedCache);
+
+            await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/d1", validToken));
+            Assert.True(await cbsNode.AuthenticateAsync("d1", Option.None<string>(), Option.None<string>()));
+
+            // Reopening with the same valid token hits the memo without calling authenticator again.
+            Assert.True(await cbsNode.AuthenticateAsync("d1", Option.None<string>(), Option.None<string>()));
+            tokenAuth.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Once);
+
+            // Staging a forged renewal must invalidate the memo and re-invoke authenticator on link reopen.
+            await cbsNode.UpdateCbsToken(CreateCbsMessage($"{IoTHubHostName}/devices/d1", forgedToken));
+            Assert.False(await cbsNode.AuthenticateAsync("d1", Option.None<string>(), Option.None<string>()));
+            tokenAuth.Verify(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c is ITokenCredentials && ((ITokenCredentials)c).Token == forgedToken)), Times.Once);
+        }
+
+        static AmqpMessage CreateCbsMessage(string audience, string token)
+        {
+            AmqpMessage message = AmqpMessage.Create(new AmqpValue { Value = token });
+            message.ApplicationProperties.Map[CbsConstants.PutToken.Type] = "azure-devices.net:sastoken";
+            message.ApplicationProperties.Map[CbsConstants.PutToken.Audience] = audience;
+            message.ApplicationProperties.Map[CbsConstants.Operation] = CbsConstants.PutToken.OperationValue;
+            return message;
         }
     }
 }

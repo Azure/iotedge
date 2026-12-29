@@ -228,7 +228,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                             {
                                 Events.ServiceIdentityNotFound(identity);
                                 Option<IClientCredentials> clientCredentials = await this.credentialsCache.Get(identity);
-                                var clientCredential = clientCredentials.Expect(() => new InvalidOperationException($"Unable to find identity {identity.Id} in device scopes cache or credentials cache"));
+                                var clientCredential = clientCredentials
+                                    .Filter(c => !c.AuthChain.HasValue && c.Identity != null && string.Equals(c.Identity.Id, identity.Id, StringComparison.Ordinal))
+                                    .Expect(() => new InvalidOperationException($"Unable to find direct credentials for identity {identity.Id} in device scopes cache or credentials cache"));
                                 return await this.Connect(clientCredential, connectionStatusChangedHandler);
                             }
                             else
@@ -325,10 +327,12 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy
                 }
                 else
                 {
-                    // try with cached device credentials if auth mode is not Scope or identity is for edgeHub
+                    // try with cached direct device credentials if auth mode is not Scope or identity is for edgeHub
                     Events.ServiceIdentityNotFound(identity);
                     Option<IClientCredentials> clientCredentials = await this.credentialsCache.Get(identity);
-                    var clientCredential = clientCredentials.Expect(() => new InvalidOperationException($"Unable to find identity {identity.Id} in device scopes cache or credentials cache"));
+                    var clientCredential = clientCredentials
+                        .Filter(c => !c.AuthChain.HasValue && c.Identity != null && string.Equals(c.Identity.Id, identity.Id, StringComparison.Ordinal))
+                        .Expect(() => new InvalidOperationException($"Unable to find direct credentials for identity {identity.Id} in device scopes cache or credentials cache"));
                     return await this.Connect(clientCredential, connectionStatusChangedHandler);
                 }
             }
