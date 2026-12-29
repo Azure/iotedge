@@ -640,6 +640,36 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
         }
 
+        [Theory]
+        [InlineData("childEdge;actorEdge", "childEdge;actorEdge;rootEdge")]
+        [InlineData("actorEdge/module1;actorEdge", "actorEdge/module1;actorEdge;parentEdge")]
+        [InlineData("leaf;childEdge;actorEdge", "leaf;childEdge;actorEdge")]
+        public async Task OnBehalfOfAncestorChainsAuthenticateTest(string clientAuthChain, string cachedAuthChain)
+        {
+            // Shapes sent by HTTP scope requests, by an EdgeHub for its own modules, and across several hops
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some(clientAuthChain));
+            cache.Setup(c => c.GetAuthChain(clientAuthChain.Split(';')[0])).ReturnsAsync(Option.Some(cachedAuthChain));
+
+            Assert.True(await authenticator.AuthenticateAsync(credentials));
+            Assert.True(await authenticator.ReauthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+            underlying.Verify(u => u.ReauthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task OnBehalfOfErrorDoesNotFallBackTest()
+        {
+            (DeviceScopeTokenAuthenticator authenticator, Mock<IDeviceScopeIdentitiesCache> cache, Mock<IAuthenticator> underlying, ITokenCredentials credentials) =
+                SetupActorEdgeHub("actorEdge", Option.Some("leaf;actorEdge"));
+            cache.Setup(c => c.GetAuthChain("leaf")).ThrowsAsync(new InvalidOperationException());
+
+            Assert.False(await authenticator.AuthenticateAsync(credentials));
+            Assert.False(await authenticator.ReauthenticateAsync(credentials));
+            underlying.Verify(u => u.AuthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+            underlying.Verify(u => u.ReauthenticateAsync(It.IsAny<IClientCredentials>()), Times.Never);
+        }
+
         static (DeviceScopeTokenAuthenticator, Mock<IDeviceScopeIdentitiesCache>, Mock<IAuthenticator>, ITokenCredentials) SetupActorEdgeHub(string credentialEdgeId, Option<string> clientAuthChain, bool nestedEdgeEnabled = true)
         {
             string iothubHostName = "testiothub.azure-devices.net";
