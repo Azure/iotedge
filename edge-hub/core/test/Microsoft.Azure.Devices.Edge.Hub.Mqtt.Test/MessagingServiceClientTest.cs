@@ -30,7 +30,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
         static readonly IIdentity MockIdentity = Mock.Of<IIdentity>(i => i.Id == "device1");
         static readonly Mock<IMessagingChannel<IProtocolGatewayMessage>> Channel = new Mock<IMessagingChannel<IProtocolGatewayMessage>>();
         static readonly Mock<IEdgeHub> EdgeHub = new Mock<IEdgeHub>();
-        static readonly IList<string> Input = new List<string>() { "devices/{deviceId}/messages/events/", "$iothub/methods/res/{statusCode}/?$rid={correlationId}" };
+        static readonly IList<string> Input = new List<string>()
+        {
+            "devices/{deviceId}/messages/events/{params}/",
+            "devices/{deviceId}/messages/events/",
+            "devices/{deviceId}/modules/{moduleId}/messages/events/{params}/",
+            "$iothub/methods/res/{statusCode}/?$rid={correlationId}"
+        };
 
         static readonly SessionState SessionState = new SessionState(false, false, new List<MqttSubscription>(), new Dictionary<string, bool>()
                                                         {
@@ -86,9 +92,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
         [Fact]
         public async Task SendAsyncForwardsMessagesToTheDeviceListener()
         {
-            Messages m = MakeMessages("devices/d1/messages/events/");
+            Messages m = MakeMessages("devices/device1/messages/events/");
             Mock<IDeviceListener> listener = MakeDeviceListenerSpy();
-            m.Expected.SystemProperties[SystemProperties.ConnectionDeviceId] = "d1";
+            m.Expected.SystemProperties[SystemProperties.ConnectionDeviceId] = "device1";
 
             var client = new MessagingServiceClient(listener.Object, ProtocolGatewayMessageConverter.Value, ByteBufferConverter, this.GetSessionStatePersistenceProvider());
             await client.SendAsync(m.Source);
@@ -96,6 +102,109 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
             listener.Verify(
                 x => x.ProcessDeviceMessageAsync(It.Is((IMessage actual) => actual.Equals(m.Expected))),
                 Times.Once);
+        }
+
+        [Theory]
+        [InlineData("devices/device1/messages/events/%24.on=output1&k1=v1&moduleId=module2/", null)]
+        [InlineData("devices/device2/modules/module2/messages/events/%24.on=output1&k1=v1/", null)]
+        [InlineData("devices/device2/modules/module2/messages/events/%24.on=output1&k1=v1/", "module1")]
+        public async Task SendAsyncBindsTelemetrySenderToListenerIdentity(string address, string listenerModuleId)
+        {
+            // The converter fills the sender fields from the topic, so the client must replace them.
+            IMessage converted = ProtocolGatewayMessageConverter.Value.ToMessage(MakeMessages(address).Source);
+            Assert.Equal("module2", converted.SystemProperties[SystemProperties.ConnectionModuleId]);
+
+            IIdentity identity = new IdentityProvider("iotHub").Create("device1", listenerModuleId);
+            Mock<IDeviceListener> listener = MakeDeviceListenerSpy(identity: identity);
+            IMessage forwarded = null;
+            listener.Setup(x => x.ProcessDeviceMessageAsync(It.IsAny<IMessage>()))
+                .Callback<IMessage>(message => forwarded = message)
+                .Returns(Task.CompletedTask);
+
+            var client = new MessagingServiceClient(listener.Object, ProtocolGatewayMessageConverter.Value, ByteBufferConverter, this.GetSessionStatePersistenceProvider());
+            await client.SendAsync(MakeMessages(address).Source);
+
+            var expectedSystemProperties = new Dictionary<string, string>
+            {
+                [SystemProperties.ConnectionDeviceId] = "device1",
+                [SystemProperties.OutputName] = "output1"
+            };
+            if (listenerModuleId != null)
+            {
+                expectedSystemProperties[SystemProperties.ConnectionModuleId] = listenerModuleId;
+            }
+
+            Assert.NotNull(forwarded);
+            Assert.Equal(expectedSystemProperties, forwarded.SystemProperties);
+            Assert.Equal(new Dictionary<string, string> { ["k1"] = "v1" }, forwarded.Properties);
+            Assert.Equal(Encoding.ASCII.GetBytes("abc"), forwarded.Body);
+        }
+
+        [Fact]
+        public async Task SendAsyncDropsTelemetryForUnsupportedListenerIdentity()
+        {
+            Mock<IDeviceListener> listener = MakeDeviceListenerSpy(identity: Mock.Of<IIdentity>(i => i.Id == "device1"));
+
+            var client = new MessagingServiceClient(listener.Object, ProtocolGatewayMessageConverter.Value, ByteBufferConverter, this.GetSessionStatePersistenceProvider());
+            await client.SendAsync(MakeMessages("devices/device1/messages/events/").Source);
+
+            listener.Verify(x => x.ProcessDeviceMessageAsync(It.IsAny<IMessage>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(null, "child1;edge1")]
+        [InlineData("module1", "child1/module1;child1;edge1")]
+        public async Task SendAsyncAttributesNestedTelemetryToSessionTarget(string targetModuleId, string authChain)
+        {
+            string clientId = targetModuleId == null ? "child1" : $"child1/{targetModuleId}";
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c.Identity.Id == "edge1/$edgeHub")))
+                .ReturnsAsync(true);
+            var identityProvider = new DeviceIdentityProvider(
+                authenticator.Object,
+                new MqttUsernameParser(),
+                new ClientCredentialsFactory(new IdentityProvider("iotHub")),
+                Mock.Of<IMetadataStore>(),
+                true);
+            string password = TokenHelper.CreateSasToken("iotHub/devices/edge1/modules/$edgeHub", "AAAAAAAAAAAzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+            ProtocolGateway.Identity.IDeviceIdentity sessionIdentity = await identityProvider.GetAsync(
+                clientId,
+                $"edgehub/{clientId}/?api-version=2018-06-30&auth-chain={Uri.EscapeDataString(authChain)}",
+                password,
+                null);
+            Assert.True(sessionIdentity.IsAuthenticated);
+
+            var edgeHub = new Mock<IEdgeHub>();
+            IIdentity routedIdentity = null;
+            IMessage routed = null;
+            edgeHub.Setup(e => e.ProcessDeviceMessage(It.IsAny<IIdentity>(), It.IsAny<IMessage>()))
+                .Callback<IIdentity, IMessage>((i, m) => (routedIdentity, routed) = (i, m))
+                .Returns(Task.CompletedTask);
+            var connectionProvider = new MqttConnectionProvider(
+                new ConnectionProvider(Mock.Of<IConnectionManager>(), edgeHub.Object, DefaultMessageAckTimeout),
+                ProtocolGatewayMessageConverter.Value,
+                ByteBufferConverter,
+                this.GetSessionStatePersistenceProvider());
+            IMessagingBridge bridge = await connectionProvider.Connect(sessionIdentity);
+
+            // The topic claims the authenticating gateway actor as the sender.
+            const string Address = "devices/edge1/modules/$edgeHub/messages/events/%24.on=output1/";
+            Assert.True(bridge.TryResolveClient(Address, out IMessagingServiceClient client));
+            await client.SendAsync(MakeMessages(Address).Source);
+
+            var expectedSystemProperties = new Dictionary<string, string>
+            {
+                [SystemProperties.ConnectionDeviceId] = "child1",
+                [SystemProperties.OutputName] = "output1"
+            };
+            if (targetModuleId != null)
+            {
+                expectedSystemProperties[SystemProperties.ConnectionModuleId] = targetModuleId;
+            }
+
+            Assert.NotNull(routed);
+            Assert.Equal(clientId, routedIdentity.Id);
+            Assert.Equal(expectedSystemProperties, routed.SystemProperties);
         }
 
         [Fact]
@@ -569,10 +678,10 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
             return new Messages(address, payload);
         }
 
-        static Mock<IDeviceListener> MakeDeviceListenerSpy(List<DeviceSubscription> addedSubscriptions = null, List<DeviceSubscription> removedSubscriptions = null)
+        static Mock<IDeviceListener> MakeDeviceListenerSpy(List<DeviceSubscription> addedSubscriptions = null, List<DeviceSubscription> removedSubscriptions = null, IIdentity identity = null)
         {
             var listener = new Mock<IDeviceListener>();
-            var identity = Mock.Of<IIdentity>();
+            identity ??= new DeviceIdentity("iotHub", "device1");
 
             listener.Setup(x => x.ProcessDeviceMessageAsync(It.IsAny<IMessage>()))
                 .Returns(Task.CompletedTask);
@@ -609,8 +718,6 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt.Test
                             })
                         .Returns(Task.CompletedTask);
             }
-
-            Mock.Get(identity).Setup(i => i.Id).Returns("device1");
 
             return listener;
         }
