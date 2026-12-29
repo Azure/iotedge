@@ -957,8 +957,8 @@ mod tests {
 
         let mut packet_identifiers: PacketIdentifiers = Default::default();
         assert_eq!(
-            packet_identifiers.in_use[..],
-            Box::new([0; PacketIdentifiers::SIZE])[..]
+            &packet_identifiers.in_use[..],
+            &[0; PacketIdentifiers::SIZE]
         );
 
         assert_eq!(packet_identifiers.reserve().unwrap().get(), 1);
@@ -998,8 +998,8 @@ mod tests {
 
         packet_identifiers.discard(crate::proto::PacketIdentifier::new(4).unwrap());
         assert_eq!(
-            packet_identifiers.in_use[..],
-            Box::new([0; PacketIdentifiers::SIZE])[..]
+            &packet_identifiers.in_use[..],
+            &[0; PacketIdentifiers::SIZE]
         );
 
         assert_eq!(packet_identifiers.reserve().unwrap().get(), 5);
