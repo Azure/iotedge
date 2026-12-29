@@ -1055,7 +1055,7 @@ fn filter_privileged_properties(
 ) {
     // These properties may allow elevation of container privilege.
     // Drop them if allow_elevated_docker_permissions is not set.
-    const DISALLOWED_PROPERTIES: [&str; 7] = [
+    const DISALLOWED_PROPERTIES: [&str; 16] = [
         "Devices",
         "PidMode",
         "NetworkMode",
@@ -1063,6 +1063,17 @@ fn filter_privileged_properties(
         "SecurityOpt",
         "UsernsMode",
         "CgroupParent",
+        "DeviceCgroupRules",
+        // Docker uses its default lists only when these are omitted;
+        // an empty list unmasks /proc and /sys paths.
+        "MaskedPaths",
+        "ReadonlyPaths",
+        "CgroupnsMode",
+        "UTSMode",
+        "DeviceRequests",
+        "GroupAdd",
+        "Runtime",
+        "Sysctls",
     ];
 
     if allow_elevated_docker_permissions {
@@ -1515,6 +1526,93 @@ mod tests {
                             "RestartPolicy": {"Name": "unless-stopped"},
                         },
                     }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter_privileged_properties_removes_isolation_overrides() {
+        let fields = [
+            ("DeviceCgroupRules", serde_json::json!(["c 1:3 r"])),
+            ("MaskedPaths", serde_json::json!(["/proc/example"])),
+            ("ReadonlyPaths", serde_json::json!(["/proc/example"])),
+            ("CgroupnsMode", serde_json::json!("host")),
+            ("UTSMode", serde_json::json!("host")),
+            (
+                "DeviceRequests",
+                serde_json::json!([{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]),
+            ),
+            ("GroupAdd", serde_json::json!(["0"])),
+            ("Runtime", serde_json::json!("example-runtime")),
+            ("Sysctls", serde_json::json!({"net.ipv4.ip_forward": "1"})),
+        ];
+        // Null keeps Docker's defaults, but an empty list replaces them.
+        let cases: [(&str, fn(&serde_json::Value) -> serde_json::Value); 3] = [
+            ("null", |_| serde_json::Value::Null),
+            ("empty", |_| serde_json::json!([])),
+            ("list", serde_json::Value::clone),
+        ];
+        let workload_socket = "/var/lib/aziot/edged/mnt/module1.sock";
+        let ordinary = serde_json::json!({
+            "Image": "test-image",
+            "Env": ["KEY=value"],
+            "ExposedPorts": {"8080/tcp": {}},
+            "HostConfig": {
+                "Memory": 1_048_576,
+                "NanoCpus": 500_000_000,
+                "Binds": [format!("{workload_socket}:/var/run/iotedge/workload.sock")],
+                "PortBindings": {"8080/tcp": [{"HostPort": "8080"}]},
+                "RestartPolicy": {"Name": "unless-stopped"},
+            },
+            "NetworkingConfig": {"EndpointsConfig": {"azure-iot-edge": {}}},
+        });
+
+        for (case, value) in cases {
+            let mut overrides = serde_json::Map::new();
+            for (name, list) in &fields {
+                // Docker's JSON decoder matches names case-insensitively and folds U+017F to 's'.
+                for alias in [
+                    (*name).to_owned(),
+                    name.to_ascii_lowercase(),
+                    name.to_ascii_uppercase(),
+                    name.replacen('s', "\u{17f}", 1),
+                ] {
+                    overrides.insert(alias, value(list));
+                }
+            }
+
+            let mut request = ordinary.clone();
+            let request_fields = request.as_object_mut().unwrap();
+            request_fields["HostConfig"]
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.clone());
+            request_fields.insert("hostConfig".to_owned(), overrides.clone().into());
+            request_fields.extend(overrides);
+
+            for allow_elevated_docker_permissions in [true, false] {
+                let mut create_options: ContainerCreateBody =
+                    serde_json::from_value(request.clone()).unwrap();
+
+                filter_privileged_properties(
+                    allow_elevated_docker_permissions,
+                    &[],
+                    &[PathBuf::from(workload_socket)],
+                    "module1",
+                    &mut create_options,
+                );
+
+                let body = serde_json::to_string(&create_options).unwrap();
+                let actual: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let expected = if allow_elevated_docker_permissions {
+                    &request
+                } else {
+                    &ordinary
+                };
+                assert_eq!(
+                    &actual, expected,
+                    "case: {case}, allow_elevated_docker_permissions: {allow_elevated_docker_permissions}"
                 );
             }
         }
