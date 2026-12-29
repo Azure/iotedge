@@ -69,6 +69,49 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Test
             Assert.Equal(@"{""status"":200,""payload"":null}", responseJsonString);
         }
 
+        [Theory]
+        [InlineData("actorEdgeDevice", "$edgeAgent")]
+        [InlineData("childEdgeDevice", "$edgeAgent")]
+        [InlineData("childEdgeDevice", "$edgeHub")]
+        [InlineData("childEdgeDevice", "%24edgeAgent")]
+        [InlineData("childEdgeDevice", "$EDGEAGENT")]
+        public async Task AuthenticatedModuleCannotInvokeSystemModuleAsync(string deviceId, string moduleId)
+        {
+            var edgeHub = new Mock<IEdgeHub>(MockBehavior.Strict);
+            edgeHub.Setup(e => e.GetEdgeDeviceId()).Returns(actorDevice);
+            var sut = SetupController(Task.FromResult(edgeHub.Object));
+            sut.HttpContext.Request.Headers.Append(Constants.ServiceApiIdHeaderKey, actorId);
+
+            await sut.InvokeModuleMethodAsync(deviceId, moduleId, new MethodRequest("testMethod", new JRaw("{}")));
+
+            Assert.Equal((int)HttpStatusCode.Forbidden, sut.HttpContext.Response.StatusCode);
+            edgeHub.Verify(e => e.InvokeMethodAsync(It.IsAny<string>(), It.IsAny<DirectMethodRequest>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData("childEdgeDevice%2F%24edgeAgent", null)]
+        [InlineData("childEdgeDevice%2Fextra", "workloadModule")]
+        [InlineData("childEdgeDevice", "extra%2FworkloadModule")]
+        public async Task DirectMethodRejectsDecodedTargetWithEmbeddedSeparatorAsync(string deviceId, string moduleId)
+        {
+            var edgeHub = new Mock<IEdgeHub>(MockBehavior.Strict);
+            var sut = SetupController(Task.FromResult(edgeHub.Object));
+            sut.HttpContext.Request.Headers.Append(Constants.ServiceApiIdHeaderKey, actorId);
+            var methodRequest = new MethodRequest("testMethod", new JRaw("{}"));
+
+            if (moduleId == null)
+            {
+                await sut.InvokeDeviceMethodAsync(deviceId, methodRequest);
+            }
+            else
+            {
+                await sut.InvokeModuleMethodAsync(deviceId, moduleId, methodRequest);
+            }
+
+            Assert.Equal((int)HttpStatusCode.BadRequest, sut.HttpContext.Response.StatusCode);
+            edgeHub.Verify(e => e.InvokeMethodAsync(It.IsAny<string>(), It.IsAny<DirectMethodRequest>()), Times.Never);
+        }
+
         [Fact]
         public async Task InvokeDeviceMethodExpectPayloadReturnsOk()
         {

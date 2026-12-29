@@ -135,7 +135,7 @@ Some variables are also usable in the configuration but not editable:
 
 To update the proxy configuration dynamically:
 
-1. Write your own configuration file. You can use this [default template](https://github.com/Azure/iotedge/blob/023c919d49f9de0feabf539ab7326f7cdcf7ccc9/edge-modules/api-proxy-module/templates/nginx_default_config.conf) as a starting point and the syntax described [above](#understand-the-use-of-environment-variables-to-edit-a-proxy-configuration).
+1. Write your own configuration file. You can use the [default template](templates/nginx_default_config.conf) as a starting point and the syntax described [above](#understand-the-use-of-environment-variables-to-edit-a-proxy-configuration). Only use the proxy's SAS token when forwarding a TLS client certificate to Edge Hub. Without a client certificate, pass through the caller's own `Authorization` header instead. Update existing `proxy_config` overrides to follow this rule; updating the image alone does not change an override.
 2. Copy the text and convert it to base64
 3. Paste it as the value of the `proxy_config` desired property of the module twin
 

@@ -17,6 +17,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
         public const string DownstreamOriginInterface = "downstream";
 
         public const string EdgeHubModuleId = "$edgeHub";
+        public const string EdgeAgentModuleId = "$edgeAgent";
         public const string IotEdgeIdentityCapability = "iotEdge";
         public const string ServiceIdentityRefreshMethodName = "RefreshDeviceScopeIdentityCache";
         public const string IoTEdgeProductInfoIdentifier = "EdgeHub";

@@ -36,10 +36,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
         public async Task InvokeDeviceMethodAsync([FromRoute] string deviceId, [FromBody] MethodRequest methodRequest)
         {
             deviceId = WebUtility.UrlDecode(Preconditions.CheckNonWhiteSpace(deviceId, nameof(deviceId)));
+            if (!IsValidTargetId(deviceId))
+            {
+                await this.SendResponse(new MethodErrorResult(HttpStatusCode.BadRequest, "Invalid direct method target"));
+                return;
+            }
+
             this.validator.Validate(methodRequest);
 
             var directMethodRequest = new DirectMethodRequest(deviceId, methodRequest.MethodName, methodRequest.PayloadBytes, methodRequest.ResponseTimeout, methodRequest.ConnectTimeout);
-            var methodResult = await this.InvokeMethodAsync(directMethodRequest);
+            var methodResult = await this.InvokeMethodAsync(directMethodRequest, Option.None<string>());
             await this.SendResponse(methodResult);
         }
 
@@ -49,10 +55,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
         {
             deviceId = WebUtility.UrlDecode(Preconditions.CheckNonWhiteSpace(deviceId, nameof(deviceId)));
             moduleId = WebUtility.UrlDecode(Preconditions.CheckNonWhiteSpace(moduleId, nameof(moduleId)));
+            if (!IsValidTargetId(deviceId) || !IsValidTargetId(moduleId))
+            {
+                await this.SendResponse(new MethodErrorResult(HttpStatusCode.BadRequest, "Invalid direct method target"));
+                return;
+            }
+
             this.validator.Validate(methodRequest);
 
             var directMethodRequest = new DirectMethodRequest($"{deviceId}/{moduleId}", methodRequest.MethodName, methodRequest.PayloadBytes, methodRequest.ResponseTimeout, methodRequest.ConnectTimeout);
-            var methodResult = await this.InvokeMethodAsync(directMethodRequest);
+            var methodResult = await this.InvokeMethodAsync(directMethodRequest, Option.Some(moduleId));
             await this.SendResponse(methodResult);
         }
 
@@ -95,7 +107,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
             return new JRaw(json);
         }
 
-        async Task<MethodResult> InvokeMethodAsync(DirectMethodRequest directMethodRequest)
+        // Routing treats '/' as the device/module separator, not part of an identity component.
+        static bool IsValidTargetId(string id) => !string.IsNullOrWhiteSpace(id) && !id.Contains('/');
+
+        static bool IsSystemModule(string moduleId) =>
+            string.Equals(moduleId, Constants.EdgeAgentModuleId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(moduleId, Constants.EdgeHubModuleId, StringComparison.OrdinalIgnoreCase);
+
+        async Task<MethodResult> InvokeMethodAsync(DirectMethodRequest directMethodRequest, Option<string> targetModuleId)
         {
             Events.ReceivedMethodCall(directMethodRequest);
             IEdgeHub edgeHub = await this.edgeHubGetter;
@@ -112,7 +131,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
                     IHttpRequestAuthenticator authenticator = await this.authenticatorGetter;
                     HttpAuthResult authResult = await authenticator.AuthenticateAsync(actorDeviceId, Option.Some(actorModuleId), Option.None<string>(), this.HttpContext);
 
-                    if (authResult.Authenticated)
+                    if (!authResult.Authenticated)
+                    {
+                        methodResult = new MethodErrorResult(HttpStatusCode.Unauthorized, authResult.ErrorMessage);
+                    }
+                    else if (targetModuleId.Exists(IsSystemModule))
+                    {
+                        // Runtime management methods must come through the upstream IoT Hub path.
+                        methodResult = new MethodErrorResult(HttpStatusCode.Forbidden, "Modules cannot invoke direct methods on system modules");
+                    }
+                    else
                     {
                         using (Metrics.TimeDirectMethod(actorDeviceId, directMethodRequest.Id))
                         {
@@ -121,10 +149,6 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
 
                             methodResult = GetMethodResult(directMethodResponse);
                         }
-                    }
-                    else
-                    {
-                        methodResult = new MethodErrorResult(HttpStatusCode.Unauthorized, authResult.ErrorMessage);
                     }
                 }
                 else
