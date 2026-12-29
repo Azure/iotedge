@@ -169,6 +169,7 @@ where
         module_id: &str,
     ) -> Result<bool, http_common::server::Error> {
         let policy = &self.name_policy;
+        let module_id = module_id.trim_start_matches('$');
 
         if policy.is_reserved(name) || policy.is_reserved(module_id) {
             return Ok(false);
