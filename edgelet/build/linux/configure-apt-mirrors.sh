@@ -38,6 +38,17 @@ for mirror in UBUNTU_ARCHIVE_URI UBUNTU_PORTS_URI DEBIAN_ARCHIVE_URI DEBIAN_SECU
             exit 1
             ;;
     esac
+    case "$uri" in
+        https://*)
+            ca_bundle=/etc/ssl/certs/ca-certificates.crt
+            if [ ! -f "$ca_bundle" ] || [ ! -r "$ca_bundle" ] || [ ! -s "$ca_bundle" ] ||
+                ! grep -q '^-----BEGIN CERTIFICATE-----' "$ca_bundle" ||
+                ! grep -q '^-----END CERTIFICATE-----' "$ca_bundle"; then
+                echo "$mirror uses HTTPS; provision a readable PEM CA bundle at $ca_bundle before APT bootstrap (in the build image or mounted by the caller)." >&2
+                exit 1
+            fi
+            ;;
+    esac
     uri="${uri%/}"
     for source in $sources; do
         set -- "$@" -e "/^[[:space:]]*#/!s@https?://$source/?([[:space:]]|$)@$uri/\\1@g"

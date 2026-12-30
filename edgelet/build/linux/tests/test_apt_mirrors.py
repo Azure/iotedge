@@ -13,6 +13,17 @@ MIRRORS = {
     "DEBIAN_ARCHIVE_URI": "http://debian.example/debian",
     "DEBIAN_SECURITY_URI": "http://debian.example/debian-security",
 }
+PEM_BUNDLE = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n"
+
+
+def write_helper(path, apt):
+    bundle = path.parent / "ca-certificates.crt"
+    # APT validates certificate contents; these tests exercise the bootstrap preflight.
+    bundle.write_text(PEM_BUNDLE)
+    path.write_text((LINUX / "configure-apt-mirrors.sh").read_text().replace(
+        "/etc/apt", str(apt)
+    ).replace("/etc/ssl/certs/ca-certificates.crt", str(bundle)))
+    return bundle
 
 
 class AptMirrorTests(unittest.TestCase):
@@ -24,10 +35,12 @@ class AptMirrorTests(unittest.TestCase):
         self.sources = self.apt / "sources.list.d"
         self.sources.mkdir(parents=True)
         self.env = {k: v for k, v in os.environ.items() if k not in MIRRORS}
+        self.helper = self.root / "configure-apt-mirrors.sh"
+        self.bundle = write_helper(self.helper, self.apt)
 
     def run_helper(self, overrides=None):
         return subprocess.run(
-            ["sh", str(LINUX / "configure-apt-mirrors.sh"), str(self.apt)],
+            ["sh", str(self.helper), str(self.apt)],
             env=dict(self.env, **(overrides or {})), text=True, capture_output=True,
         )
 
@@ -90,6 +103,46 @@ class AptMirrorTests(unittest.TestCase):
                 result = self.run_helper(dict(MIRRORS, DEBIAN_SECURITY_URI=value))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(path.read_text(), original)
+
+    def test_https_mirrors_require_a_ca_bundle_before_sources_are_changed(self):
+        path = self.apt / "sources.list"
+        original = "deb http://deb.debian.org/debian bookworm main\n"
+        path.write_text(original)
+        for name in MIRRORS:
+            for content in (None, "", "not a PEM certificate\n",
+                            "-----BEGIN CERTIFICATE-----\nfixture\n"):
+                with self.subTest(mirror=name, bundle=content):
+                    if self.bundle.exists():
+                        self.bundle.unlink()
+                    if content is not None:
+                        self.bundle.write_text(content)
+                    result = self.run_helper({name: "https://mirror.example/repository"})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name + " uses HTTPS", result.stderr)
+                    self.assertIn("before APT bootstrap", result.stderr)
+                    self.assertEqual(path.read_text(), original)
+
+    def test_https_mirror_accepts_a_provisioned_pem_bundle(self):
+        path = self.apt / "sources.list"
+        path.write_text("deb http://deb.debian.org/debian bookworm main\n")
+        result = self.run_helper({"DEBIAN_ARCHIVE_URI": "https://mirror.example/debian"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("https://mirror.example/debian/", path.read_text())
+
+    def test_http_and_unset_mirrors_do_not_require_a_ca_bundle(self):
+        self.bundle.unlink()
+        path = self.apt / "sources.list"
+        original = "deb http://deb.debian.org/debian bookworm main\n"
+        for overrides, expected in (
+            ({}, original),
+            ({"DEBIAN_ARCHIVE_URI": "http://mirror.example/debian"},
+             "deb http://mirror.example/debian/ bookworm main\n"),
+        ):
+            with self.subTest(overrides=overrides):
+                path.write_text(original)
+                result = self.run_helper(overrides)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(path.read_text(), expected)
 
 
 class PackageMirrorTests(unittest.TestCase):
@@ -165,9 +218,7 @@ class PackageMirrorTests(unittest.TestCase):
                 )
             helper_dir = container / "edgelet/build/linux"
             helper_dir.mkdir(parents=True)
-            (helper_dir / "configure-apt-mirrors.sh").write_text(
-                (LINUX / "configure-apt-mirrors.sh").read_text().replace("/etc/apt", str(apt))
-            )
+            write_helper(helper_dir / "configure-apt-mirrors.sh", apt)
             snapshot = container / "snapshot"
             script = setup.replace("/etc/apt", str(apt)).replace("/project", str(container))
             result = subprocess.run(
@@ -215,9 +266,7 @@ class AzureLinuxTests(unittest.TestCase):
                         before = source.read_text()
                         script = root / "package-mariner.sh"
                         script.write_text((LINUX / script.name).read_text().replace("/etc/apt", str(apt)))
-                        (root / "configure-apt-mirrors.sh").write_text(
-                            (LINUX / "configure-apt-mirrors.sh").read_text().replace("/etc/apt", str(apt))
-                        )
+                        write_helper(root / "configure-apt-mirrors.sh", apt)
                         snapshot = root / "snapshot"
                         env = {k: v for k, v in os.environ.items() if k not in MIRRORS}
                         env.update(overrides, AZURELINUX_RELEASE="3.0-stable",
