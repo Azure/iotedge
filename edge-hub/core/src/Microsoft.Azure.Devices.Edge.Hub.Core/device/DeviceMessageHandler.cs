@@ -5,6 +5,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Device
     using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Diagnostics;
+    using System.Linq;
     using System.Net;
     using System.Threading;
     using System.Threading.Tasks;
@@ -194,21 +195,49 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Device
 
         public Task ProcessDeviceMessageAsync(IMessage message)
         {
+            this.BindSenderToIdentity(message);
             this.modelId.ForEach(modelId => message.SystemProperties[SystemProperties.ModelId] = modelId);
             return this.edgeHub.ProcessDeviceMessage(this.Identity, message);
         }
 
         public Task ProcessDeviceMessageBatchAsync(IEnumerable<IMessage> messages)
         {
+            IList<IMessage> messageList = messages as IList<IMessage> ?? messages.ToList();
+            foreach (IMessage message in messageList)
+            {
+                this.BindSenderToIdentity(message);
+            }
+
             this.modelId.ForEach(modelId =>
             {
-                foreach (IMessage message in messages)
+                foreach (IMessage message in messageList)
                 {
                     message.SystemProperties[SystemProperties.ModelId] = modelId;
                 }
             });
 
-            return this.edgeHub.ProcessDeviceMessageBatch(this.Identity, messages);
+            return this.edgeHub.ProcessDeviceMessageBatch(this.Identity, messageList);
+        }
+
+        // The sender of telemetry is always the authenticated identity of this connection,
+        // regardless of what the protocol head derived from the client-chosen address.
+        void BindSenderToIdentity(IMessage message)
+        {
+            switch (this.Identity)
+            {
+                case IModuleIdentity moduleIdentity:
+                    message.SystemProperties[SystemProperties.ConnectionDeviceId] = moduleIdentity.DeviceId;
+                    message.SystemProperties[SystemProperties.ConnectionModuleId] = moduleIdentity.ModuleId;
+                    break;
+
+                case IDeviceIdentity deviceIdentity:
+                    message.SystemProperties[SystemProperties.ConnectionDeviceId] = deviceIdentity.DeviceId;
+                    message.SystemProperties.Remove(SystemProperties.ConnectionModuleId);
+                    break;
+
+                default:
+                    throw new InvalidOperationException($"Cannot bind telemetry to unsupported identity type {this.Identity.GetType().Name}.");
+            }
         }
 
         public async Task UpdateReportedPropertiesAsync(IMessage reportedPropertiesMessage, string correlationId)

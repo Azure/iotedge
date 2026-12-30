@@ -197,6 +197,26 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Mqtt
             try
             {
                 IMessage coreMessage = this.messageConverter.ToMessage(message);
+
+                // The topic is chosen by the client and is not checked against the session, so the
+                // sender must come from the session identity. For on-behalf-of sessions this is the
+                // target device or module, not the gateway that authenticated it.
+                switch (this.deviceListener.Identity)
+                {
+                    case IModuleIdentity moduleIdentity:
+                        coreMessage.SystemProperties[SystemProperties.ConnectionDeviceId] = moduleIdentity.DeviceId;
+                        coreMessage.SystemProperties[SystemProperties.ConnectionModuleId] = moduleIdentity.ModuleId;
+                        break;
+
+                    case IDeviceIdentity deviceIdentity:
+                        coreMessage.SystemProperties[SystemProperties.ConnectionDeviceId] = deviceIdentity.DeviceId;
+                        coreMessage.SystemProperties.Remove(SystemProperties.ConnectionModuleId);
+                        break;
+
+                    default:
+                        throw new InvalidOperationException($"Cannot bind telemetry to unsupported identity type {this.deviceListener.Identity.GetType().Name}.");
+                }
+
                 Events.ProcessMessage(this.deviceListener.Identity);
 
                 return this.deviceListener.ProcessDeviceMessageAsync(coreMessage);
