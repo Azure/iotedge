@@ -1054,9 +1054,9 @@ fn filter_privileged_properties(
     module_name: &str,
     create_options: &mut ContainerCreateBody,
 ) {
-    // These properties specified in ContainerCreateBody's other_properties may allow elevation of container privilege.
+    // These properties may allow elevation of container privilege.
     // Drop them if allow_elevated_docker_permissions is not set.
-    const DISALLOWED_PROPERTIES: [&str; 7] = [
+    const DISALLOWED_PROPERTIES: [&str; 16] = [
         "Devices",
         "PidMode",
         "NetworkMode",
@@ -1064,6 +1064,17 @@ fn filter_privileged_properties(
         "SecurityOpt",
         "UsernsMode",
         "CgroupParent",
+        "DeviceCgroupRules",
+        // Docker uses its default lists only when these are omitted;
+        // an empty list unmasks /proc and /sys paths.
+        "MaskedPaths",
+        "ReadonlyPaths",
+        "CgroupnsMode",
+        "UTSMode",
+        "DeviceRequests",
+        "GroupAdd",
+        "Runtime",
+        "Sysctls",
     ];
 
     if allow_elevated_docker_permissions {
@@ -1085,6 +1096,20 @@ fn filter_privileged_properties(
     let Some(host_config) = &mut create_options.host_config else {
         return;
     };
+
+    let original_len = host_config.other_properties.len();
+    host_config.other_properties.retain(|property, value| {
+        property.is_ascii()
+            && ((property.eq_ignore_ascii_case("NetworkMode") && value.as_str() == Some("none"))
+                || !DISALLOWED_PROPERTIES
+                    .iter()
+                    .any(|key| property.eq_ignore_ascii_case(key)))
+    });
+    if host_config.other_properties.len() != original_len {
+        log::warn!(
+            "Removing disallowed Docker HostConfig properties from module '{module_name}'. Set `allow_elevated_docker_permissions = true` in config.toml to allow usage of these properties."
+        );
+    }
 
     if remove_case_insensitive_keys(
         &mut host_config.other_properties,
@@ -1192,6 +1217,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use docker::models::{HostConfig, Mount};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -1437,6 +1463,174 @@ mod tests {
             "test",
             create_options.other_properties.remove("OtherProp").unwrap()
         );
+    }
+
+    #[test]
+    fn filter_privileged_properties_handles_nested_docker_properties() {
+        let disallowed_properties = serde_json::json!({
+            "Devices": [{
+                "PathOnHost": "/dev/test-device",
+                "PathInContainer": "/dev/test-device",
+                "CgroupPermissions": "rwm",
+            }],
+            "PidMode": "host",
+            "NetworkMode": "host",
+            "IpcMode": "host",
+            "SecurityOpt": ["seccomp=unconfined"],
+            "UsernsMode": "host",
+            "CgroupParent": "/test-group",
+        });
+
+        for allow_elevated_docker_permissions in [true, false] {
+            let mut host_config = serde_json::json!({
+                "Memory": 1_048_576,
+                "RestartPolicy": {"Name": "unless-stopped"},
+            });
+            for (name, value) in disallowed_properties.as_object().unwrap() {
+                for name in [
+                    name.clone(),
+                    name.to_ascii_lowercase(),
+                    name.to_ascii_uppercase(),
+                ] {
+                    host_config
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(name, value.clone());
+                }
+            }
+
+            let mut create_options: ContainerCreateBody =
+                serde_json::from_value(serde_json::json!({
+                    "Image": "test-image",
+                    "HostConfig": host_config,
+                }))
+                .unwrap();
+            let original = serde_json::to_value(&create_options).unwrap();
+
+            filter_privileged_properties(
+                allow_elevated_docker_permissions,
+                &[],
+                &[],
+                "module1",
+                &mut create_options,
+            );
+
+            let actual = serde_json::to_value(&create_options).unwrap();
+            if allow_elevated_docker_permissions {
+                assert_eq!(actual, original);
+            } else {
+                assert_eq!(
+                    actual,
+                    serde_json::json!({
+                        "Image": "test-image",
+                        "HostConfig": {
+                            "Memory": 1_048_576,
+                            "RestartPolicy": {"Name": "unless-stopped"},
+                        },
+                    }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter_privileged_properties_removes_isolation_overrides() {
+        let fields = [
+            ("DeviceCgroupRules", serde_json::json!(["c 1:3 r"])),
+            ("MaskedPaths", serde_json::json!(["/proc/example"])),
+            ("ReadonlyPaths", serde_json::json!(["/proc/example"])),
+            ("CgroupnsMode", serde_json::json!("host")),
+            ("UTSMode", serde_json::json!("host")),
+            (
+                "DeviceRequests",
+                serde_json::json!([{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]),
+            ),
+            ("GroupAdd", serde_json::json!(["0"])),
+            ("Runtime", serde_json::json!("example-runtime")),
+            ("Sysctls", serde_json::json!({"net.ipv4.ip_forward": "1"})),
+        ];
+        // Null keeps Docker's defaults, but an empty list replaces them.
+        let cases: [(&str, fn(&serde_json::Value) -> serde_json::Value); 3] = [
+            ("null", |_| serde_json::Value::Null),
+            ("empty", |_| serde_json::json!([])),
+            ("list", serde_json::Value::clone),
+        ];
+        let workload_socket = "/var/lib/aziot/edged/mnt/module1.sock";
+        let ordinary = serde_json::json!({
+            "Image": "test-image",
+            "Env": ["KEY=value"],
+            "ExposedPorts": {"8080/tcp": {}},
+            "HostConfig": {
+                "Memory": 1_048_576,
+                "NanoCpus": 500_000_000,
+                "Binds": [format!("{workload_socket}:/var/run/iotedge/workload.sock")],
+                "PortBindings": {"8080/tcp": [{"HostPort": "8080"}]},
+                "RestartPolicy": {"Name": "unless-stopped"},
+            },
+            "NetworkingConfig": {"EndpointsConfig": {"azure-iot-edge": {}}},
+        });
+
+        for (case, value) in cases {
+            let mut overrides = serde_json::Map::new();
+            for (name, list) in &fields {
+                // Docker's JSON decoder matches names case-insensitively and folds U+017F to 's'.
+                for alias in [
+                    (*name).to_owned(),
+                    name.to_ascii_lowercase(),
+                    name.to_ascii_uppercase(),
+                    name.replacen('s', "\u{17f}", 1),
+                ] {
+                    overrides.insert(alias, value(list));
+                }
+            }
+
+            let mut request = ordinary.clone();
+            let request_fields = request.as_object_mut().unwrap();
+            request_fields["HostConfig"]
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.clone());
+            request_fields.insert("hostConfig".to_owned(), overrides.clone().into());
+            request_fields.extend(overrides);
+
+            for allow_elevated_docker_permissions in [true, false] {
+                let mut create_options: ContainerCreateBody =
+                    serde_json::from_value(request.clone()).unwrap();
+
+                filter_privileged_properties(
+                    allow_elevated_docker_permissions,
+                    &[],
+                    &[PathBuf::from(workload_socket)],
+                    "module1",
+                    &mut create_options,
+                );
+
+                let body = serde_json::to_string(&create_options).unwrap();
+                let actual: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let expected = if allow_elevated_docker_permissions {
+                    &request
+                } else {
+                    &ordinary
+                };
+                assert_eq!(
+                    &actual, expected,
+                    "case: {case}, allow_elevated_docker_permissions: {allow_elevated_docker_permissions}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter_privileged_properties_preserves_none_network_mode() {
+        for key in ["NetworkMode", "networkmode", "NETWORKMODE"] {
+            let mut create_options: ContainerCreateBody =
+                serde_json::from_value(serde_json::json!({"HostConfig": {(key): "none"}})).unwrap();
+
+            filter_privileged_properties(false, &[], &[], "module1", &mut create_options);
+
+            let actual = serde_json::to_value(&create_options).unwrap();
+            assert_eq!(actual["HostConfig"][key], "none", "key: {key}");
+        }
     }
 
     #[test]
@@ -1725,5 +1919,88 @@ mod tests {
 
         // Compare
         assert_eq!(total_memory_bytes, expected_total_memory_bytes);
+    }
+
+    #[tokio::test]
+    async fn create_applies_hardening_to_docker_request() {
+        for allow_elevated in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let (create_socket_channel, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let runtime = DockerModuleRuntime {
+                client: init_client(&url).unwrap(),
+                system_resources: Arc::new(Mutex::new(System::new())),
+                create_socket_channel,
+                allow_elevated_docker_permissions: allow_elevated,
+                allowed_bind_sources: vec![],
+                workload_socket_dir: PathBuf::from("/run/aziot"),
+                management_socket: None,
+                agent_name: "edgeAgent".to_owned(),
+                additional_info: BTreeMap::new(),
+                image_use_data: ImagePruneData::new(
+                    Path::new("/nonexistent"),
+                    serde_json::from_value(serde_json::json!({})).unwrap(),
+                )
+                .unwrap(),
+            };
+            let module = serde_json::from_value(serde_json::json!({
+                "name": "module1", "type": "docker", "env": {},
+                "config": {"image": "test-image", "createOptions": {"HostConfig": {
+                    "Privileged": true, "CapAdd": ["NET_BIND_SERVICE"],
+                    "Devices": [{"PathOnHost": "/dev/null", "PathInContainer": "/dev/null"}],
+                    "PidMode": "host", "DeviceRequests": [], "Memory": 1_048_576,
+                }}},
+            }))
+            .unwrap();
+
+            let server = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let mut len = 0;
+                let body = loop {
+                    assert!(len < request.len(), "Docker create request is too large");
+                    let n = stream.read(&mut request[len..]).await.unwrap();
+                    assert_ne!(n, 0, "Docker request ended before its body was read");
+                    len += n;
+                    let text = str::from_utf8(&request[..len]).unwrap();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n")
+                        && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
+                    {
+                        assert!(head.starts_with("POST /containers/create"), "{head}");
+                        break body;
+                    }
+                };
+                // Stop after the create request; later calls are not under test.
+                stream.write_all(b"HTTP/1.1 500 Error\r\ncontent-type: application/json\r\ncontent-length: 15\r\nconnection: close\r\n\r\n{\"message\":\"x\"}").await.unwrap();
+                body
+            };
+            let (result, body) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(runtime.create(module), server)
+            })
+            .await
+            .expect("timed out waiting for the Docker create request");
+            assert!(result.is_err());
+
+            let host = body["HostConfig"].as_object().unwrap();
+            assert_eq!(host["Privileged"], allow_elevated, "{body}");
+            if allow_elevated {
+                assert_eq!(
+                    host["CapAdd"],
+                    serde_json::json!(["NET_BIND_SERVICE"]),
+                    "{body}"
+                );
+                assert!(!host.contains_key("CapDrop"), "{body}");
+            } else {
+                assert!(!host.contains_key("CapAdd"), "{body}");
+                let dropped = host["CapDrop"].as_array().unwrap();
+                for cap in ["CHOWN", "SETUID"] {
+                    assert!(dropped.iter().any(|value| value == cap), "{cap}: {body}");
+                }
+            }
+            for field in ["Devices", "PidMode", "DeviceRequests"] {
+                assert_eq!(host.contains_key(field), allow_elevated, "{field}: {body}");
+            }
+            assert_eq!(host["Memory"], 1_048_576);
+        }
     }
 }
