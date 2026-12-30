@@ -303,6 +303,58 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Test
             Assert.Equal("Unable to authenticate device with Id device_2/module_1", result.ErrorMessage);
         }
 
+        [Theory]
+        [InlineData("IoTEdgeAPIProxy", "edgeDevice", "IoTEdgeAPIProxy", false)]
+        [InlineData("IoTEdgeAPIProxy", "EDGEDEVICE", "IoTEdgeAPIProxy", false)]
+        [InlineData("IoTEdgeAPIProxy", "edgeDevice", "iotedgeapiproxy", false)]
+        [InlineData("customProxy", "edgeDevice", "customProxy", false)]
+        [InlineData("customProxy", "edgeDevice", "IoTEdgeAPIProxy", true)]
+        [InlineData("IoTEdgeAPIProxy", "edgeDevice", "module_1", true)]
+        [InlineData("IoTEdgeAPIProxy", "childDevice", "IoTEdgeAPIProxy", true)]
+        public async Task AuthenticateRequestTest_SasTokenWithoutForwardedCertificate(string proxyModuleId, string actorDeviceId, string actorModuleId, bool isAllowed)
+        {
+            string iothubHostName = "TestHub.azure-devices.net";
+            var httpContext = new DefaultHttpContext();
+            string sasToken = TokenHelper.CreateSasToken($"{iothubHostName}/devices/{actorDeviceId}/modules/{actorModuleId}");
+            httpContext.Request.Headers.Append(HeaderNames.Authorization, new StringValues(sasToken));
+
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var identityFactory = new ClientCredentialsFactory(new IdentityProvider(iothubHostName));
+            var certificateExtractor = new HttpProxiedCertificateExtractor(authenticator.Object, identityFactory, iothubHostName, "edgeDevice", proxyModuleId);
+            var httpRequestAuthenticator = new HttpRequestAuthenticator(authenticator.Object, identityFactory, iothubHostName, certificateExtractor);
+
+            HttpAuthResult result = await httpRequestAuthenticator.AuthenticateAsync(actorDeviceId, Option.Some(actorModuleId), Option.None<string>(), httpContext);
+
+            Assert.Equal(isAllowed, result.Authenticated);
+            authenticator.Verify(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>()), isAllowed ? Times.Once() : Times.Never());
+        }
+
+        [Fact]
+        public async Task AuthenticateRequestTest_ProxyTokenWithForwardedCertificate_AuthenticatesCertificateOwner()
+        {
+            string iothubHostName = "TestHub.azure-devices.net";
+            var httpContext = new DefaultHttpContext();
+            httpContext.Connection.RemoteIpAddress = new IPAddress(0);
+            string sasToken = TokenHelper.CreateSasToken($"{iothubHostName}/devices/edgeDevice/modules/IoTEdgeAPIProxy");
+            httpContext.Request.Headers.Append(HeaderNames.Authorization, new StringValues(sasToken));
+            string certContent = Convert.ToBase64String(CertificateHelper.GenerateSelfSignedCert("test_cert").Export(X509ContentType.Cert));
+            string clientCert = WebUtility.UrlEncode($"-----BEGIN CERTIFICATE-----\n{certContent}\n-----END CERTIFICATE-----\n");
+            httpContext.Request.Headers.Append(Constants.ClientCertificateHeaderKey, new StringValues(clientCert));
+
+            var authenticator = new Mock<IAuthenticator>();
+            authenticator.Setup(a => a.AuthenticateAsync(It.IsAny<IClientCredentials>())).ReturnsAsync(true);
+            var identityFactory = new ClientCredentialsFactory(new IdentityProvider(iothubHostName));
+            var certificateExtractor = new HttpProxiedCertificateExtractor(authenticator.Object, identityFactory, iothubHostName, "edgeDevice", "IoTEdgeAPIProxy");
+            var httpRequestAuthenticator = new HttpRequestAuthenticator(authenticator.Object, identityFactory, iothubHostName, certificateExtractor);
+
+            HttpAuthResult result = await httpRequestAuthenticator.AuthenticateAsync("leafDevice", Option.None<string>(), Option.None<string>(), httpContext);
+
+            Assert.True(result.Authenticated, result.ErrorMessage);
+            authenticator.Verify(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c.AuthenticationType == AuthenticationType.Token && c.Identity.Id == "edgeDevice/IoTEdgeAPIProxy")), Times.Once);
+            authenticator.Verify(a => a.AuthenticateAsync(It.Is<IClientCredentials>(c => c.AuthenticationType == AuthenticationType.X509Cert && c.Identity.Id == "leafDevice")), Times.Once);
+        }
+
         public class SomeException : Exception
         {
         }

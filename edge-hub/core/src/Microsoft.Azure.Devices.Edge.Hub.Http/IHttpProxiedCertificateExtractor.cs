@@ -9,5 +9,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http
     public interface IHttpProxiedCertificateExtractor
     {
         Task<Option<X509Certificate2>> GetClientCertificate(HttpContext context);
+
+        bool IsProxyIdentity(string deviceId, Option<string> moduleId);
     }
 }

@@ -147,6 +147,8 @@ To update the default configuration when the module starts, replace the configur
 
 ### Configure the module and the edge runtime
 
+If the API Proxy module is not named `IoTEdgeAPIProxy`, set the edgeHub environment variable `ApiProxyModuleId` to its module name. edgeHub uses this name to accept forwarded client certificates from the proxy, and to reject the proxy's own token when no certificate is forwarded.
+
 Lastly, the configuration of the module should match the configuration of the proxy. For instance, the module image should have the same listening port open as defined in the proxy.
 
 To minimize the number of open ports, the API Proxy should relay all HTTPS traffic (e.g. port 443), including traffic targeting the edgeHub. To avoid port binding conflicts, the edgeHub settings thus needs to be modified to not port bind on port 443. The API Proxy module should bind its port 443. The API Proxy is configured by default to re-route all edgeHub traffic on port 443.
