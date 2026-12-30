@@ -38,7 +38,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
         readonly string iotHubHostName;
         readonly ICredentialsCache credentialsCache;
         readonly ConcurrentDictionary<string, ClientToken> clientTokens = new ConcurrentDictionary<string, ClientToken>();
-        readonly ConcurrentDictionary<string, byte> authenticatedClients = new ConcurrentDictionary<string, byte>();
+        readonly ConcurrentDictionary<string, AuthenticatedBinding> authenticatedClients = new ConcurrentDictionary<string, AuthenticatedBinding>();
         bool disposed;
 
         ISendingAmqpLink sendingLink;
@@ -78,51 +78,50 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
         {
             try
             {
-                // See if we received direct credentials for the target identity
-                bool hasToken = this.clientTokens.TryGetValue(id, out ClientToken clientToken);
-
-                // Otherwise, this could be a child Edge acting OnBehalfOf of the target,
-                // in which case we would have the actor's credentials instead
-                if (!hasToken)
+                // The auth-chain, if any, must name the link identity as its target.
+                if (!AuthChainHelpers.TryValidateTargetAuthChain(id, authChain, out Option<string> actorDeviceId))
                 {
-                    Option<string> actorDeviceId = AuthChainHelpers.GetActorDeviceId(authChain);
-                    hasToken = actorDeviceId.Map(actor => this.clientTokens.TryGetValue($"{actor}/{CoreConstants.EdgeHubModuleId}", out clientToken)).GetOrElse(false);
+                    Events.InvalidAuthChain(id);
+                    return false;
                 }
 
-                if (hasToken)
+                // A direct client presents its own token. A child Edge acting OnBehalfOf
+                // the target presents the token of its own EdgeHub instead.
+                string tokenOwnerId = actorDeviceId.Map(actor => $"{actor}/{CoreConstants.EdgeHubModuleId}").GetOrElse(id);
+                Option<string> effectiveAuthChain = actorDeviceId.HasValue ? authChain : Option.None<string>();
+
+                if (!this.clientTokens.TryGetValue(tokenOwnerId, out ClientToken clientToken))
                 {
-                    // Lock the auth-state check and the auth call to avoid
-                    // redundant calls into the authenticator
-                    using (await this.identitySyncLock.LockAsync())
+                    return false;
+                }
+
+                // Lock the auth-state check and the auth call to avoid
+                // redundant calls into the authenticator
+                using (await this.identitySyncLock.LockAsync())
+                {
+                    var binding = new AuthenticatedBinding(tokenOwnerId, effectiveAuthChain);
+                    if (this.authenticatedClients.TryGetValue(id, out AuthenticatedBinding existingBinding) && existingBinding.Equals(binding))
                     {
-                        if (this.authenticatedClients.ContainsKey(id))
-                        {
-                            // We've previously authenticated this client already
-                            return true;
-                        }
-                        else
-                        {
-                            IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
-                                clientToken.DeviceId,
-                                clientToken.ModuleId.OrDefault(),
-                                string.Empty,
-                                clientToken.Token,
-                                true,
-                                modelId,
-                                authChain);
+                        // We've previously authenticated this client with the same token owner and auth-chain
+                        return true;
+                    }
 
-                            if (await this.authenticator.AuthenticateAsync(clientCredentials))
-                            {
-                                // Authentication success, add an entry for the authenticated
-                                // client identity, the value in the dictionary doesn't matter
-                                // as we're effectively using it as a thread-safe HashSet
-                                this.authenticatedClients[id] = default(byte);
+                    IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
+                        clientToken.DeviceId,
+                        clientToken.ModuleId.OrDefault(),
+                        string.Empty,
+                        clientToken.Token,
+                        true,
+                        modelId,
+                        effectiveAuthChain);
 
-                                // No need to add the new credentials to the cache, as the
-                                // authenticator already implicitly handles it
-                                return true;
-                            }
-                        }
+                    if (await this.authenticator.AuthenticateAsync(clientCredentials))
+                    {
+                        this.authenticatedClients[id] = binding;
+
+                        // No need to add the new credentials to the cache, as the
+                        // authenticator already implicitly handles it
+                        return true;
                     }
                 }
 
@@ -226,7 +225,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
             // Insert/update the cached tokens with the new value
             this.clientTokens[clientToken.Id] = clientToken;
 
-            if (this.authenticatedClients.ContainsKey(clientToken.Id))
+            if (this.authenticatedClients.TryGetValue(clientToken.Id, out AuthenticatedBinding binding)
+                && string.Equals(binding.TokenOwnerId, clientToken.Id, StringComparison.Ordinal))
             {
                 IClientCredentials clientCredentials = this.clientCredentialsFactory.GetWithSasToken(
                     clientToken.DeviceId,
@@ -331,6 +331,30 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
             public string Token { get; }
         }
 
+        sealed class AuthenticatedBinding : IEquatable<AuthenticatedBinding>
+        {
+            public AuthenticatedBinding(string tokenOwnerId, Option<string> authChain)
+            {
+                this.TokenOwnerId = Preconditions.CheckNonWhiteSpace(tokenOwnerId, nameof(tokenOwnerId));
+                this.AuthChain = authChain;
+            }
+
+            public string TokenOwnerId { get; }
+
+            public Option<string> AuthChain { get; }
+
+            public bool Equals(AuthenticatedBinding other) =>
+                other != null
+                && string.Equals(this.TokenOwnerId, other.TokenOwnerId, StringComparison.Ordinal)
+                && string.Equals(this.AuthChain.OrDefault(), other.AuthChain.OrDefault(), StringComparison.Ordinal)
+                && this.AuthChain.HasValue == other.AuthChain.HasValue;
+
+            public override bool Equals(object obj) => this.Equals(obj as AuthenticatedBinding);
+
+            public override int GetHashCode() =>
+                StringComparer.Ordinal.GetHashCode(this.TokenOwnerId) ^ StringComparer.Ordinal.GetHashCode(this.AuthChain.GetOrElse(string.Empty));
+        }
+
         static class Events
         {
             const int IdStart = AmqpEventIds.CbsNode;
@@ -345,7 +369,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp
                 TokenUpdated,
                 ErrorSendingResponse,
                 ErrorHandlingTokenUpdate,
-                CbsTokenNotUpdated
+                CbsTokenNotUpdated,
+                InvalidAuthChain
+            }
+
+            public static void InvalidAuthChain(string id)
+            {
+                Log.LogWarning((int)EventIds.InvalidAuthChain, $"Auth-chain does not target {id}, not authenticating");
             }
 
             public static void LinkRegistered(IAmqpLink link)

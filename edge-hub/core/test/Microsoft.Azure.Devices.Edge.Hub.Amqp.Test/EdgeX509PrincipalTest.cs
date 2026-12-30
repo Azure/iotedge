@@ -149,5 +149,28 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Amqp.Test
 
             Assert.True(await principal.AuthenticateAsync($"{deviceId}/{moduleId}", Option.None<string>(), Option.None<string>()));
         }
+
+        [Fact]
+        public async Task TestAuthChainIsValidatedAndDropped()
+        {
+            var certificate = TestCertificateHelper.GenerateSelfSignedCert("test moi");
+            var chain = new List<X509Certificate2>() { certificate };
+            var identity = new X509CertificateIdentity(certificate, true);
+            var authenticator = Mock.Of<IAuthenticator>();
+            var clientCredentialsFactory = Mock.Of<IClientCredentialsFactory>();
+            var clientCredentials = Mock.Of<IClientCredentials>();
+            var principal = new EdgeX509Principal(identity, chain, authenticator, clientCredentialsFactory);
+
+            Mock.Get(clientCredentialsFactory).Setup(
+                    f => f.GetWithX509Cert("leaf1", string.Empty, string.Empty, certificate, chain, Option.None<string>(), Option.None<string>()))
+                .Returns(clientCredentials);
+            Mock.Get(authenticator).Setup(a => a.AuthenticateAsync(clientCredentials)).ReturnsAsync(true);
+
+            Assert.True(await principal.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf1;edge1")));
+            Assert.False(await principal.AuthenticateAsync("leaf1", Option.None<string>(), Option.Some("leaf2;edge1")));
+            Mock.Get(clientCredentialsFactory).Verify(
+                f => f.GetWithX509Cert(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<X509Certificate2>(), It.IsAny<IList<X509Certificate2>>(), It.IsAny<Option<string>>(), It.Is<Option<string>>(c => c.HasValue)),
+                Times.Never);
+        }
     }
 }
