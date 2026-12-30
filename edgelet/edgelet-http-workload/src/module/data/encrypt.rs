@@ -11,6 +11,7 @@ where
     M: edgelet_core::ModuleRuntime + Send + Sync,
 {
     client: std::sync::Arc<tokio::sync::Mutex<KeyClient>>,
+    identity_client: std::sync::Arc<tokio::sync::Mutex<crate::IdentityClient>>,
     module_id: String,
     gen_id: String,
     pid: libc::pid_t,
@@ -67,6 +68,7 @@ where
 
         Some(Route {
             client: service.key_client.clone(),
+            identity_client: service.identity_client.clone(),
             module_id: module_id.into_owned(),
             gen_id: gen_id.into_owned(),
             pid,
@@ -79,6 +81,8 @@ where
     type PostBody = EncryptRequest;
     async fn post(self, body: Option<Self::PostBody>) -> http_common::server::RouteResponse {
         edgelet_http::auth_caller(&self.module_id, self.pid, &self.runtime).await?;
+        crate::module::verify_module_gen_id(&self.identity_client, &self.module_id, &self.gen_id)
+            .await?;
 
         let (plaintext, iv) = match body {
             Some(body) => {
@@ -121,14 +125,14 @@ mod tests {
 
     use edgelet_test_utils::{test_route_err, test_route_ok};
 
-    const TEST_PATH: &str = "/modules/testModule/genid/1/encrypt";
+    const TEST_PATH: &str = "/modules/testModule/genid/test-gen-id/encrypt";
 
     #[test]
     fn parse_uri() {
         // Valid URI
         let route = test_route_ok!(TEST_PATH);
         assert_eq!("testModule", &route.module_id);
-        assert_eq!("1", &route.gen_id);
+        assert_eq!("test-gen-id", &route.gen_id);
         assert_eq!(nix::unistd::getpid().as_raw(), route.pid);
 
         // Missing module ID
@@ -159,6 +163,18 @@ mod tests {
         }
 
         edgelet_test_utils::test_auth_caller!(TEST_PATH, "testModule", post);
+    }
+
+    #[tokio::test]
+    async fn rejects_stale_generation() {
+        let route = test_route_ok!("/modules/testModule/genid/stale/encrypt");
+        let body = super::EncryptRequest {
+            plaintext: "dGVzdA==".to_string(),
+            iv: "aXY=".to_string(),
+        };
+
+        let error = route.post(Some(body)).await.unwrap_err();
+        assert_eq!(error.status_code, http::StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
