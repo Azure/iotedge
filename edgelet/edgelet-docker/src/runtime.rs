@@ -1216,6 +1216,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use docker::models::{HostConfig, Mount};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -1918,5 +1919,88 @@ mod tests {
 
         // Compare
         assert_eq!(total_memory_bytes, expected_total_memory_bytes);
+    }
+
+    #[tokio::test]
+    async fn create_applies_hardening_to_docker_request() {
+        for allow_elevated in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let (create_socket_channel, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let runtime = DockerModuleRuntime {
+                client: init_client(&url).unwrap(),
+                system_resources: Arc::new(Mutex::new(System::new())),
+                create_socket_channel,
+                allow_elevated_docker_permissions: allow_elevated,
+                allowed_bind_sources: vec![],
+                workload_socket_dir: PathBuf::from("/run/aziot"),
+                management_socket: None,
+                agent_name: "edgeAgent".to_owned(),
+                additional_info: BTreeMap::new(),
+                image_use_data: ImagePruneData::new(
+                    Path::new("/nonexistent"),
+                    serde_json::from_value(serde_json::json!({})).unwrap(),
+                )
+                .unwrap(),
+            };
+            let module = serde_json::from_value(serde_json::json!({
+                "name": "module1", "type": "docker", "env": {},
+                "config": {"image": "test-image", "createOptions": {"HostConfig": {
+                    "Privileged": true, "CapAdd": ["NET_BIND_SERVICE"],
+                    "Devices": [{"PathOnHost": "/dev/null", "PathInContainer": "/dev/null"}],
+                    "PidMode": "host", "DeviceRequests": [], "Memory": 1_048_576,
+                }}},
+            }))
+            .unwrap();
+
+            let server = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let mut len = 0;
+                let body = loop {
+                    assert!(len < request.len(), "Docker create request is too large");
+                    let n = stream.read(&mut request[len..]).await.unwrap();
+                    assert_ne!(n, 0, "Docker request ended before its body was read");
+                    len += n;
+                    let text = str::from_utf8(&request[..len]).unwrap();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n")
+                        && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
+                    {
+                        assert!(head.starts_with("POST /containers/create"), "{head}");
+                        break body;
+                    }
+                };
+                // Stop after the create request; later calls are not under test.
+                stream.write_all(b"HTTP/1.1 500 Error\r\ncontent-type: application/json\r\ncontent-length: 15\r\nconnection: close\r\n\r\n{\"message\":\"x\"}").await.unwrap();
+                body
+            };
+            let (result, body) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(runtime.create(module), server)
+            })
+            .await
+            .expect("timed out waiting for the Docker create request");
+            assert!(result.is_err());
+
+            let host = body["HostConfig"].as_object().unwrap();
+            assert_eq!(host["Privileged"], allow_elevated, "{body}");
+            if allow_elevated {
+                assert_eq!(
+                    host["CapAdd"],
+                    serde_json::json!(["NET_BIND_SERVICE"]),
+                    "{body}"
+                );
+                assert!(!host.contains_key("CapDrop"), "{body}");
+            } else {
+                assert!(!host.contains_key("CapAdd"), "{body}");
+                let dropped = host["CapDrop"].as_array().unwrap();
+                for cap in ["CHOWN", "SETUID"] {
+                    assert!(dropped.iter().any(|value| value == cap), "{cap}: {body}");
+                }
+            }
+            for field in ["Devices", "PidMode", "DeviceRequests"] {
+                assert_eq!(host.contains_key(field), allow_elevated, "{field}: {body}");
+            }
+            assert_eq!(host["Memory"], 1_048_576);
+        }
     }
 }
