@@ -16,8 +16,8 @@ Below are steps used to test API endpoints of aziot-edged running on Linux; and 
 	- Open it by `sudo nano <config.yaml file path>`.
 	- Update `hostname` in config.yaml.
 	- Copy connection string from your IoT Edge device in Azure Portal created in step 1; and update `device_connection_string` in config.yaml.
-    - You need to change to use http instead of unix socket for management and workload URI in config.yaml.  The reason using http is because API request will be validated to ensure it is coming from edgeAgent module by process id (pid) if it is run under unix socket; however for http, this validation is skipped.
-	- Update `managment_uri` and `workload_uri` to `http://172.17.0.1:8080` and `http://172.17.0.1:8081` respectively in both "connect" and "listen" sections.  By default, docker bridge network will use 172.17.0.1.
+    - For this isolated management API test, update `management_uri` to `http://172.17.0.1:8080` in both the "connect" and "listen" sections. By default, the Docker bridge network uses 172.17.0.1.
+    - Keep the workload API on its Unix socket (`unix:///var/run/iotedge/workload.sock` for the client). The C# workload client rejects plaintext HTTP for certificate and trust-bundle requests. Use `curl --unix-socket /var/run/iotedge/workload.sock` if testing workload requests directly.
 3. Create folder for home directory (`homedir`) defined in config.yaml; default home directory path is `/var/lib/aziot/edged`.
 4. Run aziot-edged by `cargo run -p aziot-edged -- -c <config.yaml file path>`.
 5. If you see any exception complaining about permission denied for workload socket/management socket, you need to run `chmod 666` on that socket file.
@@ -45,7 +45,7 @@ Unhandled Exception: System.AggregateException: One or more errors occurred. (Pe
 
 6. Once aziot-edged can successfully start, you should see similar output as below.
 
-**Output from aziot-edged:**
+**Historical output from aziot-edged (the workload listener now stays on its Unix socket for this test):**
 ```
     Finished dev [unoptimized + debuginfo] target(s) in 0.21s
      Running `/home/iotedgeuser/git/iotedge/edgelet/target/debug/aziot-edged -c /etc/aziot/edged/config.yaml`

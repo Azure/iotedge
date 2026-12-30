@@ -22,6 +22,17 @@ namespace Microsoft.Azure.Devices.Edge.Util
             return GetHttpClient(serverUri, Option.Some(timeout));
         }
 
+        internal static HttpClient GetWorkloadCertificateClient(Uri workloadUri)
+        {
+            if (!workloadUri.IsAbsoluteUri ||
+                (workloadUri.Scheme != UnixScheme && workloadUri.Scheme != HttpsScheme))
+            {
+                throw new InvalidOperationException("Workload certificate requests require an absolute unix:// or https:// URI. Set IOTEDGE_WORKLOADURI to a secure workload endpoint.");
+            }
+
+            return GetHttpClient(workloadUri);
+        }
+
         static HttpClient GetHttpClient(Uri serverUri, Option<TimeSpan> timeout)
         {
             HttpClient client;
