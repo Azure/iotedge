@@ -62,6 +62,10 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http
             return Option.Maybe(clientCertificate);
         }
 
+        public bool IsProxyIdentity(string deviceId, Option<string> moduleId) =>
+            string.Equals(deviceId, this.edgeDeviceId, StringComparison.OrdinalIgnoreCase)
+            && moduleId.Exists(id => string.Equals(id, this.proxyModuleId, StringComparison.OrdinalIgnoreCase));
+
         async Task AuthenticateProxy(HttpContext context)
         {
             string proxySasToken = this.GetSasTokenFromAuthHeader(context);

@@ -50,6 +50,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Http.Controllers
                 },
                 () =>
                 {
+                    // The proxy can attach its own token to a caller's request, so without a
+                    // forwarded certificate that token does not say who the caller is.
+                    if (this.httpProxiedCertificateExtractor.IsProxyIdentity(actorDeviceId, actorModuleId))
+                    {
+                        throw new AuthenticationException($"Module {actorDeviceId}/{actorModuleId.OrDefault()} can only authenticate to forward a client certificate");
+                    }
+
                     string authHeader = this.GetAuthHeader(context);
                     return this.identityFactory.GetWithSasToken(actorDeviceId, actorModuleId.OrDefault(), string.Empty, authHeader, false, Option.None<string>(), authChain);
                 });
