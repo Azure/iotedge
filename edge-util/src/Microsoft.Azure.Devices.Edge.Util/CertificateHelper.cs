@@ -17,6 +17,9 @@ namespace Microsoft.Azure.Devices.Edge.Util
 
     public static class CertificateHelper
     {
+        const string ClientAuthUsageOid = "1.3.6.1.5.5.7.3.2";
+        const string AnyExtendedKeyUsageOid = "2.5.29.37.0";
+
         static Oid oidRsaEncryption = Oid.FromFriendlyName("RSA", OidGroup.All);
         static Oid oidEcPublicKey = Oid.FromFriendlyName("ECC", OidGroup.All);
 
@@ -185,11 +188,27 @@ namespace Microsoft.Azure.Devices.Edge.Util
                 return false;
             }
 
+            if (!AllowsClientAuthentication(certificate))
+            {
+                logger?.LogWarning($"Certificate with subject: {certificate.Subject} has an extended key usage that does not include client authentication, this is not permitted per the authentication policy");
+                return false;
+            }
+
             (bool result, Option<string> errors) = ValidateCert(certificate, certificateChain, trustedCACerts);
             errors.ForEach(v => logger?.LogWarning(v));
 
             return result;
         }
+
+        // A certificate without this extension is not limited to specific purposes (RFC 5280, section 4.2.1.12).
+        // X509ChainPolicy.ApplicationPolicy is not used because it rejects anyExtendedKeyUsage and also restricts CA certificates.
+        static bool AllowsClientAuthentication(X509Certificate2 certificate) =>
+            certificate.Extensions
+                .OfType<X509EnhancedKeyUsageExtension>()
+                .All(
+                    extension => extension.EnhancedKeyUsages
+                        .Cast<Oid>()
+                        .Any(usage => usage.Value == ClientAuthUsageOid || usage.Value == AnyExtendedKeyUsageOid));
 
         public static bool ValidateCertExpiry(X509Certificate2 certificate, ILogger logger)
         {

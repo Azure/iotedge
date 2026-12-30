@@ -181,6 +181,7 @@ aARcDu+dkQV2/Mq+s16Bz4dBE9PLdD2WrE+I4lnIuT3OhfrtxnW+uT2A
             None = 0,
             ClientAuth,
             ServerAuth,
+            Any,
         }
 
         public static X509Certificate2 GetCertificate(
@@ -246,18 +247,25 @@ aARcDu+dkQV2/Mq+s16Bz4dBE9PLdD2WrE+I4lnIuT3OhfrtxnW+uT2A
 
                 if (extKeyUsages != null)
                 {
+                    var oids = new OidCollection();
                     if (extKeyUsages.Contains(ExtKeyUsage.ClientAuth))
                     {
-                        request.CertificateExtensions.Add(
-                                    new X509EnhancedKeyUsageExtension(
-                                            new OidCollection { new Oid("1.3.6.1.5.5.7.3.8") }, false));
+                        oids.Add(new Oid("1.3.6.1.5.5.7.3.2"));
                     }
 
                     if (extKeyUsages.Contains(ExtKeyUsage.ServerAuth))
                     {
-                        request.CertificateExtensions.Add(
-                                    new X509EnhancedKeyUsageExtension(
-                                            new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+                        oids.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+                    }
+
+                    if (extKeyUsages.Contains(ExtKeyUsage.Any))
+                    {
+                        oids.Add(new Oid("2.5.29.37.0"));
+                    }
+
+                    if (oids.Count > 0)
+                    {
+                        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(oids, false));
                     }
                 }
 

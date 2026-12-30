@@ -329,6 +329,47 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(true, TestCertificateHelper.ExtKeyUsage.ClientAuth)]
+        [InlineData(true, TestCertificateHelper.ExtKeyUsage.ClientAuth, TestCertificateHelper.ExtKeyUsage.ServerAuth)]
+        [InlineData(true, TestCertificateHelper.ExtKeyUsage.Any)]
+        [InlineData(false, TestCertificateHelper.ExtKeyUsage.ServerAuth)]
+        public async Task AuthenticateAsyncWithDeviceCAX509RequiresClientAuthUsage(bool expected, params TestCertificateHelper.ExtKeyUsage[] extKeyUsages)
+        {
+            string deviceId = "device1";
+            var notBefore = DateTime.Now.Subtract(TimeSpan.FromDays(2));
+            var notAfter = DateTime.Now.AddYears(1);
+            using (X509Certificate2 caCert = TestCertificateHelper.GenerateSelfSignedCert("TestCA", notBefore, notAfter, true))
+            using (X509Certificate2 clientCert = TestCertificateHelper.GenerateCertificate(deviceId, notBefore, notAfter, caCert, false, null, extKeyUsages))
+            {
+                var serviceIdentity = new ServiceIdentity(
+                    deviceId,
+                    "1234",
+                    new string[0],
+                    new ServiceAuthentication(ServiceAuthenticationType.CertificateAuthority),
+                    ServiceIdentityStatus.Enabled);
+
+                Assert.Equal(expected, await AuthenticateDeviceAsync(serviceIdentity, clientCert, caCert));
+            }
+        }
+
+        [Fact]
+        public async Task AuthenticateAsyncWithDeviceThumbprintX509IgnoresExtendedKeyUsage()
+        {
+            using (X509Certificate2 clientCert = TestCertificateHelper.GenerateServerCert("device1", DateTime.Now.AddDays(-2), DateTime.Now.AddYears(1)))
+            {
+                var serviceIdentity = new ServiceIdentity(
+                    "device1",
+                    "1234",
+                    new string[0],
+                    new ServiceAuthentication(new X509ThumbprintAuthentication(clientCert.Thumbprint, clientCert.Thumbprint)),
+                    ServiceIdentityStatus.Enabled);
+
+                Assert.True(await AuthenticateDeviceAsync(serviceIdentity, clientCert, clientCert));
+            }
+        }
+
         [Fact]
         public async Task AuthenticateAsyncWithDeviceCAX509ExpiredCertInScopeCacheFails()
         {
@@ -593,6 +634,22 @@ namespace Microsoft.Azure.Devices.Edge.Hub.CloudProxy.Test
             deviceScopeIdentitiesCache.Setup(d => d.GetServiceIdentity(It.Is<string>(i => i == identity))).ReturnsAsync(Option.Some(serviceIdentity));
 
             Assert.False(await authenticator.AuthenticateAsync(clientCredentials));
+        }
+
+        static Task<bool> AuthenticateDeviceAsync(ServiceIdentity serviceIdentity, X509Certificate2 clientCert, X509Certificate2 issuer)
+        {
+            string deviceId = serviceIdentity.DeviceId;
+            IList<X509Certificate2> chain = new List<X509Certificate2> { issuer };
+            var credentials = Mock.Of<ICertificateCredentials>(
+                c =>
+                    c.Identity == Mock.Of<IDeviceIdentity>(i => i.DeviceId == deviceId && i.Id == deviceId)
+                    && c.AuthenticationType == AuthenticationType.X509Cert
+                    && c.ClientCertificate == clientCert && c.ClientCertificateChain == chain);
+            var deviceScopeIdentitiesCache = new Mock<IDeviceScopeIdentitiesCache>();
+            deviceScopeIdentitiesCache.Setup(d => d.GetServiceIdentity(deviceId)).ReturnsAsync(Option.Some(serviceIdentity));
+
+            var authenticator = new DeviceScopeCertificateAuthenticator(deviceScopeIdentitiesCache.Object, UnderlyingAuthenticator, chain, true);
+            return authenticator.AuthenticateAsync(credentials);
         }
 
         static string GetKey() => Convert.ToBase64String(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()));
