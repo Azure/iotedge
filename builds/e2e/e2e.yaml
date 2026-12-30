@@ -533,7 +533,25 @@ jobs:
 
     steps:
     - script: |
-        sudo snap install docker
+        # Wait for initial seeding, not for all systemd units to be healthy.
+        sudo timeout -k 5s 120s snap wait system seed.loaded >/dev/null 2>&1 || {
+          rc=$?
+          echo "Snap seed wait failed (exit $rc); Docker install skipped" >&2
+          exit "$rc"
+        }
+        sudo snap install docker >/dev/null 2>&1 || {
+          rc=$?
+          echo "Docker snap install failed (exit $rc)" >&2
+          for unit in snapd.service 'snap-core24-*.mount' snap.docker.dockerd.service; do
+            state=$(timeout -k 1s 3s systemctl show -p ActiveState --value "$unit" 2>/dev/null) || state=unknown
+            case "$state" in
+              active|inactive|activating|deactivating|failed|reloading) ;;
+              *) state=unknown ;;
+            esac
+            echo "$unit: $state" >&2
+          done
+          exit "$rc"
+        }
       displayName: Install Docker as a snap
     - template: templates/e2e-setup.yaml
       parameters:
