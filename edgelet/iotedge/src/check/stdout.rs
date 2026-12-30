@@ -1,5 +1,5 @@
 use std::io::Write;
-
+use std::io::{self, IsTerminal};
 use termcolor::WriteColor;
 
 pub(super) enum Stdout {
@@ -17,7 +17,7 @@ pub(super) enum Stdout {
 
 impl Stdout {
     pub(super) fn new(output_format: super::OutputFormat) -> Self {
-        if output_format == super::OutputFormat::Text && atty::is(atty::Stream::Stdout) {
+        if output_format == super::OutputFormat::Text && io::stdout().is_terminal() {
             let stdout = termcolor::StandardStream::stdout(termcolor::ColorChoice::Auto);
 
             let mut success_color_spec = termcolor::ColorSpec::new();
