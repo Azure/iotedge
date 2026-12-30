@@ -114,6 +114,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
         SETUP_COMMAND=$'
             export DEBIAN_FRONTEND=noninteractive
             export TZ=UTC
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends \
@@ -128,6 +129,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
             export DEBIAN_FRONTEND=noninteractive
             export TZ=UTC
             dpkg --add-architecture armhf &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends \
@@ -149,6 +151,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
             export DEBIAN_FRONTEND=noninteractive
             export TZ=UTC
             dpkg --add-architecture arm64 &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends \
@@ -171,6 +174,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
         SETUP_COMMAND=$"
             export DEBIAN_FRONTEND=noninteractive
             export TZ=UTC
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends $packages &&
@@ -195,6 +199,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
                     >> /etc/apt/sources.list &&
 
             dpkg --add-architecture armhf &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends $packages &&
@@ -226,6 +231,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
                 >/etc/apt/sources.list.d/ubuntu.ports.sources &&
 
             dpkg --add-architecture armhf &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends $packages &&
@@ -255,6 +261,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
                     >> /etc/apt/sources.list &&
 
             dpkg --add-architecture arm64 &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends $packages &&
@@ -285,6 +292,7 @@ case "$PACKAGE_OS.$PACKAGE_ARCH" in
                 >/etc/apt/sources.list.d/ubuntu.ports.sources &&
 
             dpkg --add-architecture arm64 &&
+            sh /project/edgelet/build/linux/configure-apt-mirrors.sh &&
             apt-get update &&
             apt-get upgrade -y &&
             apt-get install -y --no-install-recommends $packages &&
@@ -342,6 +350,10 @@ esac
 docker run --rm \
     --user root \
     -e 'USER=root' \
+    -e "UBUNTU_ARCHIVE_URI=${UBUNTU_ARCHIVE_URI:-}" \
+    -e "UBUNTU_PORTS_URI=${UBUNTU_PORTS_URI:-}" \
+    -e "DEBIAN_ARCHIVE_URI=${DEBIAN_ARCHIVE_URI:-}" \
+    -e "DEBIAN_SECURITY_URI=${DEBIAN_SECURITY_URI:-}" \
     -v "$BUILD_REPOSITORY_LOCALPATH:/project" \
     -i \
     "${IDENTITY_PACKAGE_ARGS[@]}" \

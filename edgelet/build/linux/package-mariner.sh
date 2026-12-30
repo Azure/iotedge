@@ -22,6 +22,7 @@ EDGELET_ROOT="$BUILD_REPOSITORY_LOCALPATH/edgelet"
 AZURELINUX_BUILD_ROOT="$BUILD_REPOSITORY_LOCALPATH/builds/$AzureLinuxIdentity"
 REVISION="${REVISION:-1}"
 
+sh "$DIR/configure-apt-mirrors.sh"
 apt-get update -y
 apt-get upgrade -y
 
@@ -95,7 +96,7 @@ mkdir $BUILD_REPOSITORY_LOCALPATH/cargo-home
 export CARGO_HOME=$BUILD_REPOSITORY_LOCALPATH/cargo-home
 
 echo "Vendoring Rust dependencies"
-cargo vendor vendor
+cargo vendor --respect-source-config --config "$EDGELET_ROOT/.cargo/config.toml" vendor
 
 # Configure Cargo to use vendored the deps
 mkdir -p .cargo
