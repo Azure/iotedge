@@ -64,6 +64,7 @@ impl edgelet_core::ModuleRegistry for ModuleRegistry {
 
 pub struct Runtime {
     pub module_auth: std::collections::BTreeMap<String, Vec<i32>>,
+    pub modules: Vec<Module>,
 }
 
 impl Default for Runtime {
@@ -77,6 +78,7 @@ impl Default for Runtime {
 
         Runtime {
             module_auth: modules,
+            modules: Vec::new(),
         }
     }
 }
@@ -103,19 +105,28 @@ impl edgelet_core::ModuleRuntime for Runtime {
         }
     }
 
+    async fn get(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<(Self::Module, edgelet_core::ModuleRuntimeState)> {
+        self.modules
+            .iter()
+            .find(|module| module.name == id)
+            .cloned()
+            .map(|module| (module, edgelet_core::ModuleRuntimeState::default()))
+            .ok_or_else(crate::test_error)
+    }
+
+    async fn list(&self) -> anyhow::Result<Vec<Self::Module>> {
+        Ok(self.modules.clone())
+    }
+
     // The functions below aren't used in tests.
 
     async fn create(
         &self,
         _module: edgelet_settings::ModuleSpec<Self::Config>,
     ) -> anyhow::Result<()> {
-        unimplemented!()
-    }
-
-    async fn get(
-        &self,
-        _id: &str,
-    ) -> anyhow::Result<(Self::Module, edgelet_core::ModuleRuntimeState)> {
         unimplemented!()
     }
 
@@ -144,10 +155,6 @@ impl edgelet_core::ModuleRuntime for Runtime {
     }
 
     async fn system_resources(&self) -> anyhow::Result<edgelet_core::SystemResources> {
-        unimplemented!()
-    }
-
-    async fn list(&self) -> anyhow::Result<Vec<Self::Module>> {
         unimplemented!()
     }
 

@@ -14,11 +14,12 @@ paths:
     get:
       tags:
         - Module
-      summary: List modules.
+      summary: Get the calling module.
       produces:
         - application/json
       description: |
-        This returns the list of currently running modules and their statuses.
+        The modules array contains only the module authenticated by the
+        Unix socket peer PID.
       operationId: ListModules
       parameters:
         - $ref: '#/parameters/api-version'
@@ -27,6 +28,10 @@ paths:
           description: Ok
           schema:
             $ref: '#/definitions/ModuleList'
+        '403':
+          description: The peer PID is missing or cannot be matched to a module.
+          schema:
+            $ref: '#/definitions/ErrorResponse'
         default:
           description: Error
           schema:
