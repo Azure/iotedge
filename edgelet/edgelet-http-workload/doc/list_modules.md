@@ -1,13 +1,16 @@
 # List Modules
 
-The workload *List Modules* API is identical to the management *List Modules* API. This API is duplicated on the workload socket because the management socket is not available to all users.
+The workload *List Modules* API returns only the calling module. The daemon
+authenticates the caller using the Unix socket peer PID and the container
+runtime. Access to the socket alone does not authorize a caller. Use the
+management *List Modules* API for the device-wide inventory.
 
 ## Request
 ```
 GET /modules?api-version={version}
 ```
 
-`version` must be at least `2018-06-28`.
+`version` must be at least `2018-06-28`. `/modules/` is also accepted.
 
 ## Response
 ```
@@ -16,13 +19,15 @@ GET /modules?api-version={version}
 content-type: application/json
 ```
 
+Callers without a peer PID or a matching module receive `403 Forbidden`.
+
 ### Response body
 
-The response body contains an array of modules.
+The `modules` array contains exactly one entry: the authenticated caller.
 
 ```
 {
-    modules: [
+    "modules": [
         {
             "id": "id",
             "name": "string",
