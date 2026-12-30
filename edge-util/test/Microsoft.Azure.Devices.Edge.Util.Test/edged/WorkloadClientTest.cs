@@ -2,15 +2,14 @@
 namespace Microsoft.Azure.Devices.Edge.Util.Test.Edged
 {
     using System;
+    using System.Net.Http;
     using System.Security.Cryptography;
-    using System.Security.Cryptography.X509Certificates;
     using System.Text;
     using System.Threading.Tasks;
     using Microsoft.Azure.Devices.Edge.Util.Edged;
     using Microsoft.Azure.Devices.Edge.Util.Test.Common;
     using Microsoft.Azure.Devices.Edge.Util.Test.Common.WorkloadTestServer;
     using Xunit;
-    using TestCertificateHelper = Microsoft.Azure.Devices.Edge.Util.Test.Common.CertificateHelper;
 
     [Unit]
     public class WorkloadClientTest : IClassFixture<WorkloadFixture>
@@ -70,17 +69,14 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Edged
         }
 
         [Theory]
-        [InlineData("2018-06-28", "2018-06-28")]
-        [InlineData("2018-06-28", "2019-01-30")]
-        [InlineData("2019-01-30", "2018-06-28")]
-        [InlineData("2019-01-30", "2019-01-30")]
-        public async Task GetServerCertificatesFromEdgeletShouldReturnCert(string workloadApiVersion, string workloadClientApiVersion)
+        [InlineData("2018-06-28")]
+        [InlineData("2019-01-30")]
+        [InlineData("2020-07-07")]
+        public async Task CreateServerCertificateAsyncRejectsHttp(string apiVersion)
         {
-            var workloadClient = new WorkloadClient(this.serverUri, workloadApiVersion, workloadClientApiVersion, ModuleId, ModulegenerationId);
-            var response = await workloadClient.CreateServerCertificateAsync("hostname", DateTime.UtcNow.AddDays(1));
-
-            Assert.Equal(new X509Certificate2(Encoding.UTF8.GetBytes(TestCertificateHelper.CertificatePem)), new X509Certificate2(Encoding.UTF8.GetBytes(response.Certificate)));
-            Assert.Equal(TestCertificateHelper.PrivateKeyPemPkcs8, response.PrivateKey);
+            var workloadClient = new WorkloadClient(this.serverUri, apiVersion, apiVersion, ModuleId, ModulegenerationId);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => workloadClient.CreateServerCertificateAsync("hostname", DateTime.UtcNow.AddDays(1)));
+            Assert.Contains("unix:// or https://", error.Message);
         }
 
         [Theory]
@@ -134,15 +130,33 @@ namespace Microsoft.Azure.Devices.Edge.Util.Test.Edged
         }
 
         [Theory]
-        [InlineData("2018-06-28", "2018-06-28")]
-        [InlineData("2018-06-28", "2019-01-30")]
-        [InlineData("2019-01-30", "2018-06-28")]
-        [InlineData("2019-01-30", "2019-01-30")]
-        public async Task GetTrustBundleAsyncShouldReturnCert(string workloadApiVersion, string workloadClientApiVersion)
+        [InlineData("2018-06-28", "http")]
+        [InlineData("2019-01-30", "HTTP")]
+        [InlineData("2020-07-07", "http")]
+        [InlineData("2020-07-07", "ftp")]
+        public async Task GetTrustBundleAsyncRejectsInsecureOrUnsupportedScheme(string apiVersion, string scheme)
         {
-            var workloadClient = new WorkloadClient(this.serverUri, workloadApiVersion, workloadClientApiVersion, ModuleId, ModulegenerationId);
-            string response = await workloadClient.GetTrustBundleAsync();
-            Assert.Equal(new X509Certificate2(Encoding.UTF8.GetBytes(TestCertificateHelper.CertificatePem)), new X509Certificate2(Encoding.UTF8.GetBytes(response)));
+            var workloadUri = new UriBuilder(this.serverUri) { Scheme = scheme }.Uri;
+            var workloadClient = new WorkloadClient(workloadUri, apiVersion, apiVersion, ModuleId, ModulegenerationId);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => workloadClient.GetTrustBundleAsync());
+            Assert.Contains("unix:// or https://", error.Message);
+        }
+
+        [Fact]
+        public async Task ManifestTrustBundleRequestRejectsHttp()
+        {
+            var client = new Util.Edged.Version_2020_07_07.WorkloadClient(this.serverUri, ApiVersion.Version20200707, ModuleId, ModulegenerationId);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetManifestTrustBundleAsync());
+            Assert.Contains("unix:// or https://", error.Message);
+        }
+
+        [Theory]
+        [InlineData("unix:///var/run/iotedge/workload.sock")]
+        [InlineData("HTTPS://localhost")]
+        public void WorkloadCertificateClientAcceptsSecureTransport(string workloadUri)
+        {
+            using HttpClient client = HttpClientHelper.GetWorkloadCertificateClient(new Uri(workloadUri));
+            Assert.NotNull(client);
         }
 
         [Fact]

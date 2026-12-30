@@ -8,7 +8,7 @@
         "IOTEDGE_IOTHUBHOSTNAME": "<YOUR_IOTHUBHOSTNAME>",
         "IOTEDGE_MODULEID": "$edgeAgent",
         "IOTEDGE_AUTHSCHEME": "sasToken",
-        "IOTEDGE_WORKLOADURI": "http://<hostname>:8081",
+        "IOTEDGE_WORKLOADURI": "unix:///var/run/iotedge/workload.sock",
         "IOTEDGE_MODULEGENERATIONID": "<MODULE_GENERATION_ID>",
         "IOTEDGE_APIVERSION": "2018-06-28"
       }
