@@ -29,7 +29,16 @@ namespace Microsoft.Azure.Devices.Edge.Agent.Diagnostics.Storage
 
         public Task StoreMetricsAsync(IEnumerable<Metric> metrics)
         {
-            return this.dataStore.Append(metrics);
+            // A failed scrape (e.g. a module endpoint that can't be reached) yields no metrics.
+            // Don't store an empty batch: there is nothing to upload and it has no timestamp to age out by.
+            List<Metric> metricsList = metrics?.ToList() ?? new List<Metric>();
+            if (metricsList.Count == 0)
+            {
+                Log.LogDebug("No metrics scraped, skipping store");
+                return Task.CompletedTask;
+            }
+
+            return this.dataStore.Append(metricsList);
         }
 
         public async Task<IEnumerable<Metric>> GetAllMetricsAsync()
@@ -48,9 +57,17 @@ namespace Microsoft.Azure.Devices.Edge.Agent.Diagnostics.Storage
                 cancellationToken.ThrowIfCancellationRequested();
                 // This makes the assumption that metrics are stored in batches with matching timestamps.
                 // This is the case b/c the metrics are stored immediately after being scraped.
-                if (metrics.First().TimeGeneratedUtc < cutoff)
+                Metric firstMetric = metrics?.FirstOrDefault();
+                if (firstMetric == null)
                 {
-                    Log.LogInformation($"Deleted internal telemetry from {metrics.First().TimeGeneratedUtc} because it exceeded the max age of {this.maxMetricAge}");
+                    // Older versions stored an empty batch after a failed scrape. It holds nothing to
+                    // upload, so drop it instead of letting it break every later upload.
+                    Log.LogInformation("Deleted empty internal telemetry batch");
+                    maxAgeEntriesToRemove.Add(offset);
+                }
+                else if (firstMetric.TimeGeneratedUtc < cutoff)
+                {
+                    Log.LogInformation($"Deleted internal telemetry from {firstMetric.TimeGeneratedUtc} because it exceeded the max age of {this.maxMetricAge}");
                     maxAgeEntriesToRemove.Add(offset);
                 }
                 else
