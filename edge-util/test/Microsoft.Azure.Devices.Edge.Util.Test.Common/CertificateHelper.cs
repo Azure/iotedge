@@ -244,20 +244,22 @@ aARcDu+dkQV2/Mq+s16Bz4dBE9PLdD2WrE+I4lnIuT3OhfrtxnW+uT2A
 
                 request.CertificateExtensions.Add(new X509KeyUsageExtension(keyUsageExtensions, false));
 
-                if (extKeyUsages != null)
+                if (extKeyUsages != null && extKeyUsages.Count > 0)
                 {
+                    var usages = new OidCollection();
                     if (extKeyUsages.Contains(ExtKeyUsage.ClientAuth))
                     {
-                        request.CertificateExtensions.Add(
-                                    new X509EnhancedKeyUsageExtension(
-                                            new OidCollection { new Oid("1.3.6.1.5.5.7.3.8") }, false));
+                        usages.Add(new Oid("1.3.6.1.5.5.7.3.2"));
                     }
 
                     if (extKeyUsages.Contains(ExtKeyUsage.ServerAuth))
                     {
-                        request.CertificateExtensions.Add(
-                                    new X509EnhancedKeyUsageExtension(
-                                            new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+                        usages.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+                    }
+
+                    if (usages.Count > 0)
+                    {
+                        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(usages, false));
                     }
                 }
 

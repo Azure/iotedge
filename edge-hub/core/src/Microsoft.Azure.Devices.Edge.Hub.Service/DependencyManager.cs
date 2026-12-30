@@ -29,6 +29,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
         readonly X509Certificate2 serverCertificate;
         readonly IList<X509Certificate2> trustBundle;
         readonly Option<X509Certificate2> manifestTrustBundle;
+        readonly Option<X509Certificate2> localEdgeCa;
 
         readonly string iotHubHostname;
         readonly Option<string> gatewayHostname;
@@ -77,13 +78,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
             }
         }
 
-        public DependencyManager(IConfigurationRoot configuration, X509Certificate2 serverCertificate, IList<X509Certificate2> trustBundle, Option<X509Certificate2> manifestTrustBundle, SslProtocols sslProtocols)
+        public DependencyManager(IConfigurationRoot configuration, X509Certificate2 serverCertificate, IList<X509Certificate2> trustBundle, Option<X509Certificate2> manifestTrustBundle, SslProtocols sslProtocols, Option<X509Certificate2> localEdgeCa = default)
         {
             this.configuration = Preconditions.CheckNotNull(configuration, nameof(configuration));
             this.serverCertificate = Preconditions.CheckNotNull(serverCertificate, nameof(serverCertificate));
             this.trustBundle = Preconditions.CheckNotNull(trustBundle, nameof(trustBundle));
             this.manifestTrustBundle = manifestTrustBundle;
             this.sslProtocols = sslProtocols;
+            this.localEdgeCa = localEdgeCa;
 
             this.gatewayHostname = Option.Maybe(this.configuration.GetValue<string>(Constants.ConfigKey.GatewayHostname));
             string edgeHubConnectionString = this.configuration.GetValue<string>(Constants.ConfigKey.IotHubConnectionString);
@@ -312,7 +314,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Service
                     storeAndForward.StorageMaxManifestFileSize,
                     storeAndForward.StorageMaxOpenFiles,
                     storeAndForward.StorageLogLevel,
-                    nestedEdgeEnabled));
+                    nestedEdgeEnabled,
+                    this.localEdgeCa));
         }
 
         static string GetProductInfo()
