@@ -65,8 +65,7 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
         {
             Preconditions.CheckNotNull(identity, nameof(identity));
             Preconditions.CheckNotNull(deviceProxy, nameof(deviceProxy));
-            ConnectedDevice device = this.GetOrCreateConnectedDevice(identity);
-            Option<DeviceConnection> currentDeviceConnection = device.AddDeviceConnection(deviceProxy);
+            Option<DeviceConnection> currentDeviceConnection = this.RegisterDeviceConnection(identity, deviceProxy);
             Events.NewDeviceConnection(identity);
             await currentDeviceConnection
                 .Filter(dc => dc.IsActive)
@@ -373,6 +372,25 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
             }
         }
 
+        Option<DeviceConnection> RegisterDeviceConnection(IIdentity identity, IDeviceProxy deviceProxy)
+        {
+            // Devices stay in this.devices after they disconnect, so the check in CreateNewConnectedDevice
+            // does not cover a device that comes back. Check and register under the same lock, otherwise
+            // two devices could take the last free slot.
+            lock (this.deviceConnLock)
+            {
+                ConnectedDevice device = this.GetOrCreateConnectedDevice(identity);
+
+                // A device that is already connected replaces its own connection and doesn't need a free slot.
+                if (!device.DeviceConnection.Filter(dc => dc.IsActive).HasValue)
+                {
+                    this.CheckMaxClients();
+                }
+
+                return device.AddDeviceConnection(deviceProxy);
+            }
+        }
+
         ConnectedDevice GetOrCreateConnectedDevice(IIdentity identity)
         {
             string deviceId = Preconditions.CheckNotNull(identity, nameof(identity)).Id;
@@ -395,12 +413,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core
         {
             lock (this.deviceConnLock)
             {
-                if (this.devices.Values.Count(d => d.DeviceConnection.Filter(d1 => d1.IsActive).HasValue) >= this.maxClients)
-                {
-                    throw new EdgeHubConnectionException($"Edge hub already has maximum allowed clients ({this.maxClients - 1}) connected.");
-                }
-
+                this.CheckMaxClients();
                 return new ConnectedDevice(identity);
+            }
+        }
+
+        void CheckMaxClients()
+        {
+            if (this.devices.Values.Count(d => d.DeviceConnection.Filter(d1 => d1.IsActive).HasValue) >= this.maxClients)
+            {
+                throw new EdgeHubConnectionException($"Edge hub already has maximum allowed clients ({this.maxClients - 1}) connected.");
             }
         }
 
