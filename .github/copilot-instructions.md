@@ -14,7 +14,7 @@ Shared C# utilities live in `edge-util/` (Option type, Preconditions, storage ab
 
 ## Build and Test
 
-### C# (.NET 8.0)
+### C# (.NET 10.0)
 
 Solution: `Microsoft.Azure.Devices.Edge.sln`
 
@@ -34,7 +34,7 @@ scripts/linux/runTests.sh "Category=Integration" "Release"
 
 Test framework: **xUnit** with **Moq**. Tests use trait-based categories: `[Unit]`, `[Integration]`, `[Bvt]`.
 
-### Rust (toolchain 1.73)
+### Rust (toolchain 1.100)
 
 Workspace root: `edgelet/Cargo.toml`
 
@@ -73,8 +73,8 @@ CI uses **Azure Pipelines** (not GitHub Actions). Separate pipelines run based o
 
 | Pipeline | Trigger condition | What it checks |
 |---|---|---|
-| `builds/checkin/dotnet.yaml` | Changes outside `edgelet/`, `doc/`, `mqtt/` | C# unit tests, 58% code coverage |
-| `builds/checkin/edgelet.yaml` | Changes in `edgelet/` or `builds/` | Rust build + test (amd64, arm32, arm64), `rustfmt`, `clippy`, 30% coverage |
+| `builds/checkin/dotnet.yaml` | Changes outside `edgelet/`, `doc/`, `mqtt/`, `edge-modules/api-proxy-module/` | C# unit tests, 58% code coverage |
+| `builds/checkin/edgelet.yaml` | Changes in `edgelet/`, `builds/` or `rust-toolchain.toml` | Rust build + test (amd64), `rustfmt`, `clippy`, 25% coverage |
 | `builds/checkin/api-proxy.yaml` | Changes in `edge-modules/api-proxy-module/` or `mqtt/edgelet-client/` | API proxy Rust build + test |
 
 ## Architecture Patterns
@@ -99,7 +99,7 @@ CI uses **Azure Pipelines** (not GitHub Actions). Separate pipelines run based o
 
 ### Docker
 
-Both Edge Agent and Edge Hub use `mcr.microsoft.com/dotnet/aspnet:8.0-alpine` as base image. They bundle `librocksdb.so` and support multi-platform builds (amd64, arm32v7, arm64v8). Edge Hub exposes ports 1883, 8883 (MQTT), 5671 (AMQP), and 443 (HTTPS).
+Both Edge Agent and Edge Hub use `mcr.microsoft.com/dotnet/aspnet:10.0-alpine` as base image. They bundle `librocksdb.so` and support multi-platform builds (amd64, arm32v7, arm64v8). Edge Hub exposes ports 1883, 8883 (MQTT), 5671 (AMQP), and 443 (HTTPS).
 
 ## Key Files
 
