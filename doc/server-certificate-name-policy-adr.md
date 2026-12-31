@@ -356,11 +356,11 @@ No reference labels are used.
 
 Local source paths below refer to the implementation anchor in Status.
 
-- [Operator guide: module server certificate names](../../doc/ServerCertificateNames.md).
-- [Workload route and name policy](../edgelet-http-workload/src/module/cert/server.rs).
-- [Workload configuration](../edgelet-http-workload/src/lib.rs).
-- [Daemon settings](../edgelet-settings/src/base/mod.rs).
-- [Settings test fixture with an allow-list](../edgelet-settings/test-files/sample_settings.server_cert_names.toml).
-- [`iotedge config apply` validation](../iotedge/src/config/apply.rs).
-- [Super-config schema](../iotedge/src/config/super_config.rs).
-- [Configuration template](../contrib/config/linux/template.toml).
+- [Operator guide: module server certificate names](ServerCertificateNames.md).
+- [Workload route and name policy](../edgelet/edgelet-http-workload/src/module/cert/server.rs).
+- [Workload configuration](../edgelet/edgelet-http-workload/src/lib.rs).
+- [Daemon settings](../edgelet/edgelet-settings/src/base/mod.rs).
+- [Settings test fixture with an allow-list](../edgelet/edgelet-settings/test-files/sample_settings.server_cert_names.toml).
+- [`iotedge config apply` validation](../edgelet/iotedge/src/config/apply.rs).
+- [Super-config schema](../edgelet/iotedge/src/config/super_config.rs).
+- [Configuration template](../edgelet/contrib/config/linux/template.toml).
