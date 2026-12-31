@@ -70,6 +70,8 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
         {
             if (this.endpointSequentialStores.TryRemove(endpointId, out ISequentialStore<MessageRef> sequentialStore))
             {
+                // The messages in this queue are stored separately and are only deleted once no queue refers to them.
+                await this.messagesCleaner.ReleaseQueue(endpointId, sequentialStore);
                 await this.storeProvider.RemoveStore(sequentialStore);
                 Events.SequentialStoreRemoved(endpointId);
             }
@@ -197,11 +199,13 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
         class CleanupProcessor : IDisposable
         {
             const int CleanupBatchSize = 10;
+            const int QueueLockShardCount = 10;
             static readonly TimeSpan CheckCleanupTaskInterval = TimeSpan.FromMinutes(30); // Check every 30 min that cleanup task is still running
             static readonly TimeSpan MinCleanupSleepTime = TimeSpan.FromSeconds(30); // Sleep for 30 secs minimum between clean up loops
             readonly MessageStore messageStore;
             readonly Timer ensureCleanupTaskTimer;
             readonly CancellationTokenSource cancellationTokenSource;
+            readonly AsyncLockProvider<string> queueLockProvider = new AsyncLockProvider<string>(QueueLockShardCount);
             readonly bool checkEntireQueueOnCleanup;
             readonly int messageCleanupIntervalSecs;
             readonly IMetricsCounter expiredCounter;
@@ -228,6 +232,52 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
                 // wait for 30 secs for the cleanup task to finish.
                 this.cleanupTask?.Wait(TimeSpan.FromSeconds(30));
                 // Not disposing the cleanup task, in case it is not completed yet.
+            }
+
+            /// <summary>
+            /// Drops the references that a removed queue holds on its messages, and deletes the messages that no other queue refers to.
+            /// </summary>
+            public async Task ReleaseQueue(string messageQueueId, ISequentialStore<MessageRef> sequentialStore)
+            {
+                // The cleanup task could be working on this queue. A reference that is dropped twice
+                // would delete a message that another queue still has to deliver.
+                using (await this.queueLockProvider.GetLock(messageQueueId).LockAsync())
+                {
+                    try
+                    {
+                        long releasedCount = 0;
+
+                        async Task<bool> ReleaseMessageCallback(long offset, MessageRef messageRef)
+                        {
+                            Option<MessageWrapper> message = await this.TryDecrementRefCountUpdate(messageRef.EdgeMessageId, messageQueueId);
+                            await message.Filter(m => m.RefCount == 0)
+                                .ForEachAsync(m => this.messageStore.messageEntityStore.Remove(messageRef.EdgeMessageId));
+                            releasedCount++;
+                            return true;
+                        }
+
+                        // The queue can have gaps when checkEntireQueueOnCleanup is set, so follow the stored offsets.
+                        long nextOffset = sequentialStore.GetHeadOffset(CancellationToken.None);
+                        List<(long offset, MessageRef messageRef)> batch = (await sequentialStore.GetBatch(nextOffset, CleanupBatchSize)).ToList();
+                        while (batch.Count > 0)
+                        {
+                            foreach ((long offset, MessageRef _) in batch)
+                            {
+                                await sequentialStore.RemoveOffset(ReleaseMessageCallback, offset, CancellationToken.None);
+                                nextOffset = offset + 1;
+                            }
+
+                            batch = (await sequentialStore.GetBatch(nextOffset, CleanupBatchSize)).ToList();
+                        }
+
+                        Events.QueueReleased(messageQueueId, releasedCount);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Don't fail the route update. The messages that are left stay in the store.
+                        Events.ErrorReleasingQueue(ex, messageQueueId);
+                    }
+                }
             }
 
             void EnsureCleanupTask(object state)
@@ -300,6 +350,14 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
                             if (this.cancellationTokenSource.IsCancellationRequested)
                             {
                                 return;
+                            }
+
+                            using var queueLock = await this.queueLockProvider.GetLock(messageQueueId).LockAsync(this.cancellationTokenSource.Token);
+                            if (!this.messageStore.endpointSequentialStores.TryGetValue(messageQueueId, out ISequentialStore<MessageRef> currentStore)
+                                || currentStore != endpointSequentialStore.Value)
+                            {
+                                // The queue was removed or replaced while this task was working on another one.
+                                continue;
                             }
 
                             var (endpointId, priority) = MessageQueueIdHelper.ParseMessageQueueId(messageQueueId);
@@ -418,7 +476,9 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
                 MessageAdded,
                 ErrorGettingMessagesBatch,
                 CreatedCleanupProcessor,
-                ErrorUpdatingMessageForEndpoint
+                ErrorUpdatingMessageForEndpoint,
+                QueueReleased,
+                ErrorReleasingQueue
             }
 
             public static void MessageStoreCreated()
@@ -480,6 +540,16 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Storage
             internal static void SequentialStoreRemoved(string endpointId)
             {
                 Log.LogDebug((int)EventIds.SequentialStoreRemoved, $"Removed sequential store for endpoint {endpointId}");
+            }
+
+            internal static void QueueReleased(string endpointId, long messagesCount)
+            {
+                Log.LogInformation((int)EventIds.QueueReleased, Invariant($"Released {messagesCount} messages from removed queue for endpoint {endpointId}"));
+            }
+
+            internal static void ErrorReleasingQueue(Exception ex, string endpointId)
+            {
+                Log.LogWarning((int)EventIds.ErrorReleasingQueue, ex, Invariant($"Error releasing messages from removed queue for endpoint {endpointId}"));
             }
 
             internal static void MessageNotFound(string edgeMessageId)
