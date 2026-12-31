@@ -541,6 +541,73 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test.Storage
             }
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RemoveEndpointReleasesMessagesTest(bool checkEntireQueueOnCleanup)
+        {
+            (IMessageStore messageStore, ICheckpointStore checkpointStore, InMemoryDbStore inMemoryDbStore) = await this.GetMessageStore(checkEntireQueueOnCleanup);
+            for (int i = 0; i < 25; i++)
+            {
+                await messageStore.Add("module1", this.GetMessage(i), 0);
+            }
+
+            // Some messages were delivered, but the cleanup task has not processed them yet
+            await checkpointStore.SetCheckpointDataAsync("module1", new CheckpointData(4), CancellationToken.None);
+
+            await messageStore.RemoveEndpoint("module1");
+
+            Assert.Equal(0ul, await inMemoryDbStore.Count());
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RemoveEndpointKeepsMessagesOfOtherEndpointsTest(bool checkEntireQueueOnCleanup)
+        {
+            (IMessageStore messageStore, ICheckpointStore _, InMemoryDbStore inMemoryDbStore) = await this.GetMessageStore(checkEntireQueueOnCleanup);
+            for (int i = 0; i < 25; i++)
+            {
+                IMessage message = this.GetMessage(i);
+                await messageStore.Add("module1", message, 0);
+                await messageStore.Add("module2", message, 0);
+            }
+
+            await messageStore.RemoveEndpoint("module1");
+
+            Assert.Equal(25ul, await inMemoryDbStore.Count());
+            IEnumerable<IMessage> batch = await messageStore.GetMessageIterator("module2").GetNext(100);
+            Assert.Equal(Enumerable.Range(0, 25).Select(i => $"{i}"), batch.Select(m => m.SystemProperties[SystemProperties.MessageId]));
+
+            await messageStore.RemoveEndpoint("module2");
+
+            Assert.Equal(0ul, await inMemoryDbStore.Count());
+        }
+
+        [Fact]
+        public async Task RemoveEndpointReleasesMessagesFromQueueWithGapsTest()
+        {
+            (IMessageStore messageStore, ICheckpointStore _, InMemoryDbStore inMemoryDbStore) = await this.GetMessageStore(true);
+            for (int i = 0; i < 50; i++)
+            {
+                // Every message expires early, except the first, the last and two in the middle
+                uint timeToLiveSecs = i % 24 == 0 || i == 49 ? 1000u : 1u;
+                await messageStore.Add("module1", this.GetMessage(i), timeToLiveSecs);
+            }
+
+            int retryAttempts = 0;
+            while (await inMemoryDbStore.Count() > 4)
+            {
+                Assert.True(retryAttempts < 100, "Test is taking too long and is considered a failure.");
+                retryAttempts++;
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            }
+
+            await messageStore.RemoveEndpoint("module1");
+
+            Assert.Equal(0ul, await inMemoryDbStore.Count());
+        }
+
         [Fact]
         public void MessageWrapperRoundtripTest()
         {
