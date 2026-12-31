@@ -359,6 +359,7 @@ fn execute_inner(
     let config = super_config::Config {
         allow_elevated_docker_permissions: None,
         allowed_bind_sources: None,
+        server_cert_allowed_names: None,
 
         trust_bundle_cert,
 

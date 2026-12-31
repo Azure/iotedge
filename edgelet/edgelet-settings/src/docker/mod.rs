@@ -103,6 +103,10 @@ impl crate::RuntimeSettings for Settings {
         self.base.allowed_bind_sources()
     }
 
+    fn server_cert_allowed_names(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
+        self.base.server_cert_allowed_names()
+    }
+
     fn agent(&self) -> &crate::module::Settings<Self::ModuleConfig> {
         self.base.agent()
     }
@@ -163,6 +167,8 @@ mod tests {
     static GOOD_SETTINGS_ALLOWED_BINDS: &str = "test-files/sample_settings.allowed_binds.toml";
     static GOOD_SETTINGS_NO_ALLOWED_BINDS: &str =
         "test-files/sample_settings.no_allowed_binds.toml";
+    static GOOD_SETTINGS_SERVER_CERT_NAMES: &str =
+        "test-files/sample_settings.server_cert_names.toml";
 
     #[test]
     fn err_no_file() {
@@ -253,6 +259,31 @@ mod tests {
         }
         let settings = Settings::new().unwrap();
         assert!(settings.allowed_bind_sources().is_empty());
+    }
+
+    #[test]
+    fn server_cert_allowed_names() {
+        let _env_lock = ENV_LOCK.lock().expect("env lock poisoned");
+        unsafe {
+            std::env::set_var("AZIOT_EDGED_CONFIG", GOOD_SETTINGS);
+            std::env::set_var("AZIOT_EDGED_CONFIG_DIR", CONFIG_DIR);
+        }
+        let settings = Settings::new().unwrap();
+        assert!(settings.server_cert_allowed_names().is_empty());
+
+        unsafe {
+            std::env::set_var("AZIOT_EDGED_CONFIG", GOOD_SETTINGS_SERVER_CERT_NAMES);
+        }
+        let settings = Settings::new().unwrap();
+        let names = settings.server_cert_allowed_names();
+        assert_eq!(names.len(), 1);
+        assert_eq!(
+            names.get("myModule").unwrap(),
+            &vec![
+                "my-alias.contoso.com".to_string(),
+                "192.168.1.10".to_string()
+            ]
+        );
     }
 
     #[test]

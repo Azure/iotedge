@@ -216,6 +216,7 @@ async fn execute_inner(
         trust_bundle_cert,
         allow_elevated_docker_permissions,
         allowed_bind_sources,
+        server_cert_allowed_names,
         auto_reprovisioning_mode,
         imported_master_encryption_key,
         additional_info,
@@ -535,6 +536,18 @@ async fn execute_inner(
         std::collections::BTreeMap::new()
     };
 
+    let server_cert_allowed_names = server_cert_allowed_names.unwrap_or_default();
+    for (module_id, names) in &server_cert_allowed_names {
+        for name in names {
+            if name.is_empty() || name.contains('*') {
+                return Err(format!(
+                    "invalid server_cert_allowed_names entry {name:?} for module {module_id}: names must not be empty or contain wildcards"
+                )
+                .into());
+            }
+        }
+    }
+
     let edged_config = edgelet_settings::Settings {
         base: edgelet_settings::base::Settings {
             hostname: identityd_config.hostname.clone(),
@@ -551,6 +564,8 @@ async fn execute_inner(
             allow_elevated_docker_permissions: allow_elevated_docker_permissions.unwrap_or(true),
 
             allowed_bind_sources: allowed_bind_sources.unwrap_or_default(),
+
+            server_cert_allowed_names,
 
             iotedge_max_requests,
 
@@ -808,6 +823,50 @@ mod tests {
                 actual_preloaded_master_encryption_key_bytes,
                 "imported master encryption key bytes do not match"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_server_cert_allowed_names_rejected() {
+        let base_config = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test-files/config/manual-connection-string/super-config.toml"
+        ))
+        .unwrap();
+
+        for (i, names) in [
+            r#"[""]"#,
+            r#"["*"]"#,
+            r#"["*.contoso.com"]"#,
+            r#"["my-alias.contoso.com", "a*.contoso.com"]"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let config =
+                format!("{base_config}\n[server_cert_allowed_names]\nmyModule = {names}\n");
+            let config_file = std::env::temp_dir().join(format!(
+                "iotedge-invalid-server-cert-names-{}-{i}.toml",
+                std::process::id()
+            ));
+            std::fs::write(&config_file, config).unwrap();
+
+            let result = super::execute_inner(
+                &config_file,
+                nix::unistd::Uid::from_raw(5555),
+                nix::unistd::Uid::from_raw(5556),
+                nix::unistd::Uid::from_raw(5558),
+            )
+            .await;
+            std::fs::remove_file(&config_file).unwrap();
+
+            match result {
+                Ok(_) => panic!("{names} was accepted"),
+                Err(err) => assert!(
+                    err.starts_with("invalid server_cert_allowed_names entry"),
+                    "unexpected error for {names}: {err}"
+                ),
+            }
         }
     }
 }
