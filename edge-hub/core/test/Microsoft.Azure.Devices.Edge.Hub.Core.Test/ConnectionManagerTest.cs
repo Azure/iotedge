@@ -875,6 +875,88 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
 
         [Fact]
         [Unit]
+        public async Task MaxClientsReconnectTest()
+        {
+            var deviceIdentity1 = Mock.Of<IDeviceIdentity>(d => d.Id == "Device1");
+            var deviceIdentity2 = Mock.Of<IDeviceIdentity>(d => d.Id == "Device2");
+            var deviceIdentity3 = Mock.Of<IDeviceIdentity>(d => d.Id == "Device3");
+
+            ConnectionManager connectionManager = GetConnectionManagerWithMaxClients(2);
+            await connectionManager.AddDeviceConnection(deviceIdentity1, GetClosableDeviceProxy());
+            await connectionManager.AddDeviceConnection(deviceIdentity2, GetClosableDeviceProxy());
+            await connectionManager.RemoveDeviceConnection("Device1");
+            await connectionManager.AddDeviceConnection(deviceIdentity3, GetClosableDeviceProxy());
+
+            // Device1 is known, but Device3 has taken its slot
+            await Assert.ThrowsAsync<EdgeHubConnectionException>(() => connectionManager.AddDeviceConnection(deviceIdentity1, GetClosableDeviceProxy()));
+            Assert.False(connectionManager.GetDeviceConnection("Device1").HasValue);
+            Assert.Equal(new[] { "Device2", "Device3" }, connectionManager.GetConnectedClients().Select(i => i.Id).OrderBy(i => i));
+
+            // Device1 can come back once there is a free slot
+            await connectionManager.RemoveDeviceConnection("Device3");
+            await connectionManager.AddDeviceConnection(deviceIdentity1, GetClosableDeviceProxy());
+            Assert.Equal(new[] { "Device1", "Device2" }, connectionManager.GetConnectedClients().Select(i => i.Id).OrderBy(i => i));
+        }
+
+        [Fact]
+        [Unit]
+        public async Task MaxClientsReplaceConnectionTest()
+        {
+            var deviceIdentity1 = Mock.Of<IDeviceIdentity>(d => d.Id == "Device1");
+            var deviceIdentity2 = Mock.Of<IDeviceIdentity>(d => d.Id == "Device2");
+            IDeviceProxy oldProxy = GetClosableDeviceProxy();
+            IDeviceProxy newProxy = GetClosableDeviceProxy();
+
+            ConnectionManager connectionManager = GetConnectionManagerWithMaxClients(2);
+            await connectionManager.AddDeviceConnection(deviceIdentity1, oldProxy);
+            await connectionManager.AddDeviceConnection(deviceIdentity2, GetClosableDeviceProxy());
+
+            // The limit is reached, but Device1 already holds a slot
+            await connectionManager.AddDeviceConnection(deviceIdentity1, newProxy);
+
+            Assert.Equal(newProxy, connectionManager.GetDeviceConnection("Device1").OrDefault());
+            Assert.False(oldProxy.IsActive);
+            Assert.Equal(2, connectionManager.GetConnectedClients().Count());
+        }
+
+        [Fact]
+        [Unit]
+        public async Task MaxClientsConcurrentReconnectTest()
+        {
+            const int MaxClients = 5;
+            List<IDeviceIdentity> identities = Enumerable.Range(0, 50)
+                .Select(i => Mock.Of<IDeviceIdentity>(d => d.Id == $"Device{i}"))
+                .ToList();
+
+            ConnectionManager connectionManager = GetConnectionManagerWithMaxClients(MaxClients);
+            foreach (IDeviceIdentity identity in identities)
+            {
+                await connectionManager.AddDeviceConnection(identity, GetClosableDeviceProxy());
+                await connectionManager.RemoveDeviceConnection(identity.Id);
+            }
+
+            async Task<bool> TryConnect(IDeviceIdentity identity, IDeviceProxy proxy)
+            {
+                try
+                {
+                    await connectionManager.AddDeviceConnection(identity, proxy);
+                    return true;
+                }
+                catch (EdgeHubConnectionException)
+                {
+                    return false;
+                }
+            }
+
+            List<(IDeviceIdentity identity, IDeviceProxy proxy)> clients = identities.Select(i => (i, GetClosableDeviceProxy())).ToList();
+            bool[] results = await Task.WhenAll(clients.Select(c => Task.Run(() => TryConnect(c.identity, c.proxy))));
+
+            Assert.Equal(MaxClients, results.Count(connected => connected));
+            Assert.Equal(MaxClients, connectionManager.GetConnectedClients().Count());
+        }
+
+        [Fact]
+        [Unit]
         public async Task AddRemoveSubscriptionsTest()
         {
             // Arrange
@@ -1385,6 +1467,25 @@ namespace Microsoft.Azure.Devices.Edge.Hub.Core.Test
                 Assert.True(getCloudProxyTask.OrDefault().IsActive);
                 Mock.Get(client1).Verify(cp => cp.CloseAsync(), Times.Never);
             }
+        }
+
+        static ConnectionManager GetConnectionManagerWithMaxClients(int maxClients) =>
+            new ConnectionManager(
+                Mock.Of<ICloudConnectionProvider>(),
+                Mock.Of<ICredentialsCache>(),
+                GetIdentityProvider(),
+                Mock.Of<IDeviceConnectivityManager>(),
+                maxClients);
+
+        static IDeviceProxy GetClosableDeviceProxy()
+        {
+            bool isActive = true;
+            var deviceProxy = new Mock<IDeviceProxy>();
+            deviceProxy.SetupGet(d => d.IsActive).Returns(() => isActive);
+            deviceProxy.Setup(d => d.CloseAsync(It.IsAny<Exception>()))
+                .Callback(() => isActive = false)
+                .Returns(Task.CompletedTask);
+            return deviceProxy.Object;
         }
 
         static ICloudConnection GetCloudConnectionMock()
