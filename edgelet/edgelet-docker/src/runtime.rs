@@ -9,7 +9,7 @@ use std::{process, str};
 use anyhow::Context;
 use hyper::body::Incoming;
 use hyper_util::client::legacy::connect::Connect;
-use sysinfo::{Disks, Process, System};
+use sysinfo::{Disks, Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 use url::Url;
@@ -201,7 +201,8 @@ impl MakeModuleRuntime for DockerModuleRuntime<Connector> {
 
         // to avoid excessive FD usage, we will not allow sysinfo to keep files open.
         sysinfo::set_open_files_limit(0);
-        let system_resources = System::new_all();
+        let mut system_resources = System::new();
+        refresh_system_resources(&mut system_resources);
         log::info!("Successfully initialized module runtime");
 
         let workload_socket_dir = settings.homedir().canonicalize()?.join("mnt");
@@ -637,10 +638,10 @@ where
 
         // Get system resources
         let mut system_resources = self.system_resources.as_ref().lock().await;
-        system_resources.refresh_all();
+        refresh_system_resources(&mut system_resources);
 
         let start_time = system_resources
-            .process(sysinfo::Pid::from_u32(process::id()))
+            .process(Pid::from_u32(process::id()))
             .map_or_default(Process::start_time);
 
         let current_time = SystemTime::now()
@@ -875,6 +876,20 @@ where
             hyper::StatusCode::INTERNAL_SERVER_ERROR
         }
     }
+}
+
+// `System::refresh_all()` is not suitable here. It reads the CPU counters, scans every process, and
+// reads the counters again if the scan took more than 200 ms. On a slow device the CPU usage would
+// then only cover the scan itself, instead of the time since the previous query.
+fn refresh_system_resources(system_resources: &mut System) {
+    system_resources.refresh_memory();
+    system_resources.refresh_cpu_usage();
+    // Only the start time of this process is needed, and it is always loaded.
+    system_resources.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(process::id())]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
 }
 
 fn total_memory_bytes(system_resources: &System) -> u64 {
@@ -1880,6 +1895,21 @@ mod tests {
                 "/var/lib/aziot/edged/mnt/module1.sock:/var/run/iotedge/workload.sock".to_owned()
             ])
         );
+    }
+
+    #[test]
+    fn refresh_system_resources_only_loads_own_process() {
+        let mut system_resources = System::new();
+        refresh_system_resources(&mut system_resources);
+
+        let own_pid = Pid::from_u32(process::id());
+        assert_eq!(
+            system_resources.processes().keys().collect::<Vec<_>>(),
+            vec![&own_pid]
+        );
+        assert!(system_resources.process(own_pid).unwrap().start_time() > 0);
+        assert!(system_resources.total_memory() > 0);
+        assert!(!system_resources.cpus().is_empty());
     }
 
     // Compare the total memory returned by the 'total_memory_bytes()' helper method
